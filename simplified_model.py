@@ -11,6 +11,7 @@ from scipy.interpolate import griddata
 from sympy import diff, exp, tanh
 from sympy.abc import x
 import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import decimal
 decimal.getcontext().prec = 100
@@ -351,11 +352,11 @@ def YBL(y_func, x):
 
 
 # # contour plot
-# ################################################################################
-# ################################################################################
-TR_vals = np.linspace(1, 50, 30)
+# ##############################################################################
+# ##############################################################################
+TR_vals = np.linspace(10, 50, 100)
 tf_vals = np.array([10**15, 10**15, 10**15, 10**15, 10**15])
-BxB_vals = np.logspace(-1, 0, 30)
+BxB_vals = np.logspace(np.log10(0.4), 0, 100)
 
 mB = 30e3
 mG = 10e3
@@ -363,38 +364,80 @@ md = 3*mB
 l = 1
 lpB = l
 lpG = l
+TR = 15
+BxB = 1e-2
+tf = 1e15
+soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+y_func = soln.sol
 
 Y_final = YBL(y_func, np.log10(tf))
+print(Y_final)
 Y_observed = 8.6*10**-10
 
 Y_vals = np.zeros((len(BxB_vals), len(TR_vals)))
 
-for i, BxB in enumerate(BxB_vals):
-    for j, TR in enumerate(TR_vals):
-        soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-        y_func = soln.sol
-        Y_vals[i, j] = YBL(y_func, np.log10(tf))
+# def run_single_point(args):
+#     i, j, BxB, TR = args
+#     try:
+#         soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+#         y_func = soln.sol
+#         Y = YBL(y_func, np.log10(tf))
+#         return (i, j, Y)
+#     except Exception as e:
+#         # Return NaN if the solver fails
+#         print(f"Warning: failed for BxB={BxB:.2e}, TR={TR:.2f} ({e})")
+#         return (i, j, np.nan)
+
+# tasks = [(i, j, BxB, TR) for i, BxB in enumerate(BxB_vals) for j, TR in enumerate(TR_vals)]
+
+# with ProcessPoolExecutor() as executor:
+#     for res in as_completed([executor.submit(run_single_point, t) for t in tasks]):
+#         i, j, Y = res.result()
+#         Y_vals[i, j] = Y
+
+# # for i, BxB in enumerate(BxB_vals):
+# #     for j, TR in enumerate(TR_vals):
+# #         soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+# #         y_func = soln.sol
+# #         Y_vals[i, j] = YBL(y_func, np.log10(tf))
         
-Y_ratio = Y_vals / Y_observed
+# Y_ratio = Y_vals / Y_observed
 
-fig, ax = plt.subplots(figsize=(7, 5))
+# fig, ax = plt.subplots(figsize=(7, 5))
 
-c = ax.contourf(
-    TR_vals, BxB_vals, np.log10(Y_ratio),
-    levels=[-np.inf, -0.1, 0.1, np.inf],  # slightly smooth near the equality
-    colors=['blue', 'lightgray', 'red'],
-    alpha=0.7
-)
+# valid = np.isfinite(Y_ratio)
+# levels = [-np.inf, -0.1, 0.1, np.inf]
+# colors = ['blue', 'lightgray', 'red']
 
-cs = ax.contour(TR_vals, BxB_vals, Y_ratio, levels=[1], colors='black', linewidths=2)
-ax.clabel(cs, inline=True, fontsize=10, fmt='Observed value')
+# c = ax.contourf(
+#     TR_vals, BxB_vals, np.log10(Y_ratio, where=valid),
+#     levels=levels,  # slightly smooth near the equality
+#     colors=colors,
+#     alpha=0.7
+# )
 
-ax.set_yscale('log')
-ax.set_xlabel(r"$T_R$")
-ax.set_ylabel(r"$B_{X_2}$")
-ax.set_title("Final yield $Y_{B-L}$ compared to observed value")
+# try:
+#     cs = ax.contour(TR_vals, BxB_vals, Y_ratio, levels=[1], colors='black', linewidths=2)
+#     # ax.clabel(cs, inline=True, fontsize=10, fmt='Observed value')
+# except Exception:
+#     print("No contour found for observed value (no crossing detected).")
 
-plt.show()
+
+# # cs = ax.contour(TR_vals, BxB_vals, Y_ratio, levels=[1], colors='black', linewidths=2)
+# # ax.clabel(cs, inline=True, fontsize=10, fmt='Observed value')
+
+# ax.set_yscale('log')
+# ax.set_xlabel(r"$T_R$")
+# ax.set_ylabel(r"$B_{X_2}$")
+# ax.set_title("Final yield $Y_{B-L}$ relative to observed value")
+
+# sm = plt.cm.ScalarMappable(cmap='coolwarm')
+# sm.set_array([])
+# plt.colorbar(sm, ax=ax, label=r"$\log_{10}(Y/Y_{\mathrm{obs}})$")
+
+# plt.show()
+
+################################################################################
 
 # YBL_vec = np.vectorize(YBL_relic, otypes=[float])
 # x, y = np.meshgrid(TR_vals, BxB_vals)
