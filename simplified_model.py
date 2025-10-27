@@ -1,17 +1,18 @@
-import numpy as np
-import scipy.integrate as integrate
-import scipy.special as sp
-from scipy.special import kn
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
-import matplotlib.cm as cm
-import sympy as sp
-from scipy.integrate import solve_ivp
-from scipy.interpolate import griddata
-from sympy import diff, exp, tanh
-from sympy.abc import x
 import os
 import json
+import numpy as np
+import pandas as pd
+import sympy as sym
+import matplotlib.pyplot as plt
+# import matplotlib.patches as mpatches
+# import scipy.integrate as integrate
+# import matplotlib.cm as cm
+# import scipy.special as sp
+
+from scipy.special import kn
+from scipy.integrate import solve_ivp
+from scipy.interpolate import griddata
+from sympy.abc import x
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import decimal
@@ -31,21 +32,21 @@ def gR(t):
                             for i in range(5)))
     
 # Define symbols
-tSym = sp.Symbol('tSym')
-a0RSym = sp.Symbol('a0RSym')
-a1RSym = sp.symbols('a1RSym:5')  # Creates (a1R0, a1R1, ..., a1R4)
-a2RSym = sp.symbols('a2RSym:5')
-a3RSym = sp.symbols('a3RSym:5')
+tSym = sym.Symbol('tSym')
+a0RSym = sym.Symbol('a0RSym')
+a1RSym = sym.symbols('a1RSym:5')  # Creates (a1R0, a1R1, ..., a1R4)
+a2RSym = sym.symbols('a2RSym:5')
+a3RSym = sym.symbols('a3RSym:5')
 
 # Define symbolic expression for gR(t)
-gRSym = sp.exp(a0RSym+sum(a1RSym[i]*(1+sp.tanh((tSym-a2RSym[i])/a3RSym[i])) for i in range(5)))
+gRSym = sym.exp(a0RSym+sum(a1RSym[i]*(1+sym.tanh((tSym-a2RSym[i])/a3RSym[i])) for i in range(5)))
 
 # Compute derivative w.r.t tSym
-dgRSym = sp.diff(gRSym, tSym)
+dgRSym = sym.diff(gRSym, tSym)
 
 # Convert to a numerical function
 params = (tSym, a0RSym, *a1RSym, *a2RSym, *a3RSym)
-gR_derivative_func = sp.lambdify(params, dgRSym, 'numpy')
+gR_derivative_func = sym.lambdify(params, dgRSym, 'numpy')
 
 # Define a function equivalent to gR'(t)
 def dgR(t):
@@ -238,26 +239,12 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
     
         return system
     
-    # # --- define event to stop when phi decays ---
-    # def phi_decay(t, y):
-    #     phi = y[0]
-    #     return phi - 1e-4  # stop when phi ≈ 1e-6
-    
-    # phi_decay.terminal = True   # stop the solver
-    # phi_decay.direction = -1    # only trigger when phi is decreasing
-    
-    # # --- Event: stop if derivatives become negligible (optional safety) ---
-    # def system_stalled(t, y):
-    #     dydt = deriv(t, y)
-    #     return np.linalg.norm(dydt) - 1e-20
-    
-    # system_stalled.terminal = True
-    # system_stalled.direction = -1
 
     # Initial conditions
     t0 = 1
+    phi0 = mPhi**2*Mpl*aI(TT)**3/(2*Lambda(TT))
     y0 = (
-        mPhi**2*Mpl*aI(TT)**3/(2*Lambda(TT)),   #phi
+        phi0,                                   #phi
         0,                                      # xB
         0,                                      # xG 
         1e6/Tscal,                              # T
@@ -268,14 +255,16 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         deriv, 
         (t0, tf), 
         y0, 
-        method='BDF', 
+        method='BDF', # Slower than LSODA but behaves better when stiff
         dense_output=True
-        # events=[phi_decay]
-        # max_step=1e12
         )
     
-    # if sol.status == 1:
-    #     print(f"Stopped early at t = {sol.t_events[0][0]:.3e} because phi decayed.")
+    # --- Check phi decay at final time ---
+    phi_final = sol.y[0, -1]
+    decay_ratio = phi_final / phi0
+
+    if decay_ratio > phi0*1e-2:
+        print(f"Warning: inflaton has not fully decayed by t = {tf:.2e}.")
     
     return sol
 
@@ -286,112 +275,114 @@ def load_parameters(filename):
         params = json.load(f)
     return params
 
-params = load_parameters('benchmark_obs_yield.json')
+chosen_benchmark = 'benchmark_obs_yield.json'
+params = load_parameters(chosen_benchmark)
+print("Imported params:", params)
 
-# mB = 3e4 # GeV
-# mG = 1e4 # GeV
-# TR = 100
-# BxB = 6*1e-2
-# md = 1e6
-# lpB = 0.1
-# lpG = 0.1
+def components_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
+    """
+    Plot the evolution of the components of the Boltzmann equations
+    """
+    
+    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+    y_func = soln.sol
 
-#benchmark 26.07
-# mB = 1e3
-# mG = 4e2
-# TR = 20
-# BxB = 1
-# md = 1e4
-# l = 0.2
-# lpB = l
-# lpG = l
+    # Hubble parameter
+    Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
+                                (mB*soln.y[1]
+                                +mG*soln.y[2]
+                                +1/90*np.pi**2*gR(np.log(soln.y[3]*Tscal))*(soln.y[3]*Tscal)**4*(soln.t*aI(TT))**3
+                                +Lambda(TT)*soln.y[0]*Mpl)))
+    
+    # Equilibrium abundances
+    xBeq = Neq(soln.y[3]*Tscal,mB)*(soln.t*aI(TT))**3
+    xGeq = Neq(soln.y[3]*Tscal,mG)*(soln.t*aI(TT))**3
+    xSMeq = NSMeq(soln.y[3]*Tscal)*(soln.t*aI(TT))**3
+    
+    # Components
+    plt.loglog(soln.t, soln.y[0], label='Phi')
+    plt.loglog(soln.t, soln.y[1], label='XB')
+    plt.loglog(soln.t, soln.y[2], label='XG')
+    plt.loglog(soln.t, soln.y[3], label='T')
+    plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
+    
+    plt.legend()
+    plt.ylim(1e-5,1e30)
+    plt.xlim(1, tf)
+    plt.show()  
 
-# #benchmark 22.08
-# mB = 2e2
-# mG = 8e1
-# TR = 1e-2
-# BxB = 1
-# md = 1e4
-# l = 0.02
-# lpB = l
-# lpG = l
+def equilibrium_abundances_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
+    """
+    Plot the equilibrium abundances
+    """
+       
+    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+    y_func = soln.sol
+    
+        # Hubble parameter
+    Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
+                                (mB*soln.y[1]
+                                +mG*soln.y[2]
+                                +1/90*np.pi**2*gR(np.log(soln.y[3]*Tscal))*(soln.y[3]*Tscal)**4*(soln.t*aI(TT))**3
+                                +Lambda(TT)*soln.y[0]*Mpl)))
+    
+    # Equilibrium abundances
+    xBeq = Neq(soln.y[3]*Tscal,mB)*(soln.t*aI(TT))**3
+    xGeq = Neq(soln.y[3]*Tscal,mG)*(soln.t*aI(TT))**3
+    xSMeq = NSMeq(soln.y[3]*Tscal)*(soln.t*aI(TT))**3
+    
+    plt.loglog(soln.t, xBeq, label="XBeq")
+    plt.loglog(soln.t, xGeq, label="XGeq")
+    plt.loglog(soln.t, xSMeq, label='xSMeq')
+    plt.loglog(soln.t, Hcal, label='Hcal')
+    plt.loglog(soln.t, np.abs(soln.y[1]-xBeq), label='xB-xBeq')
+    plt.loglog(soln.t, np.abs(soln.y[2]-xGeq), label='xG-xGeq')
+    
+    plt.legend()
+    plt.show() 
 
-# benchmark 17.09
-# mB = 1e3
-# mG = 4e2
-# TR = 1e-2
-# BxB = 1
-# md = 5e3
-# l = 0.2
-# lpB = l
-# lpG = l
+def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
+    """
+    Plot the evolution of different contributions to the B-L yield
+    """
+    
+    
+    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+    y_func = soln.sol
+    
+        # Hubble parameter
+    Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
+                                (mB*soln.y[1]
+                                +mG*soln.y[2]
+                                +1/90*np.pi**2*gR(np.log(soln.y[3]*Tscal))*(soln.y[3]*Tscal)**4*(soln.t*aI(TT))**3
+                                +Lambda(TT)*soln.y[0]*Mpl)))
+    
+    # Equilibrium abundances
+    xBeq = Neq(soln.y[3]*Tscal,mB)*(soln.t*aI(TT))**3
+    xGeq = Neq(soln.y[3]*Tscal,mG)*(soln.t*aI(TT))**3
+    xSMeq = NSMeq(soln.y[3]*Tscal)*(soln.t*aI(TT))**3
+    
+    # Contributions to Y_{B-L}
+    plt.loglog(soln.t, np.abs(DeltaGamma(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-xBeq)*np.sqrt(soln.t*aI(TT)**3)/Hcal), label='DeltaBL:DeltaGamma')
+    plt.loglog(soln.t, np.abs(np.sqrt(soln.t**-5*aI(TT)**-3)*xSMeq*delsig2(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-soln.y[2]*radeq(mB/(soln.y[3]*Tscal), mG/(soln.y[3]*Tscal)))/Hcal), label='DeltaBL:Deltasigma')
+    plt.loglog(soln.t, np.abs(3*soln.y[4]*np.sqrt(soln.t*aI(TT)**3)*(3*Gammar(mB, md, lpB, mB/(soln.y[3]*Tscal))*xBeq+
+                                                        3*Gammar(mG, md, lpG, mG/(soln.y[3]*Tscal))*xGeq)/(2*xSMeq)/Hcal), label='DeltaBL:Gammar')
+    plt.loglog(soln.t, np.abs((3*soln.y[4]*np.sqrt(soln.t**-5*aI(TT)**-3)*(sigrq(mB, md, lpB, mB/(soln.y[3]*Tscal))*(soln.y[1]+2*xBeq)
+                                                                +sigrq(mG, md, lpG, mG/(soln.y[3]*Tscal))*(soln.y[2]+2*xGeq))/2)/Hcal), label='DeltaBL:sigmar')
+    plt.loglog(soln.t,  np.abs(DeltaGamma(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-xBeq)*np.sqrt(soln.t*aI(TT)**3)
+                               +np.sqrt(soln.t**-5*aI(TT)**-3)*xSMeq*delsig2(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-soln.y[2]*radeq(mB/(soln.y[3]*Tscal), mG/(soln.y[3]*Tscal))))/Hcal, label="gamma+sigma")
 
-# #benchmark 23.09 (heavy masses)
-# mB = 30e3
-# mG = 10e3
-# TR = 1e-2
-# BxB = 1
-# md = 1e6 #m_0
-# l = 0.02
-# lpB = l
-# lpG = l
+    plt.legend()
+    plt.show() 
 
-#benchmark tests
-# mB = 30e3
-# mG = 10e3
-# TR = 30
-# BxB = 1
-# md = 3*mB
-# l = 1
-# lpB = l
-# lpG = l
-
-# tf = 1e16
-soln = boltzmann(**params)
-y_func = soln.sol
-
-# Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
-#                             (mB*soln.y[1]
-#                             +mG*soln.y[2]
-#                             +1/90*np.pi**2*gR(np.log(soln.y[3]*Tscal))*(soln.y[3]*Tscal)**4*(soln.t*aI(TT))**3
-#                             +Lambda(TT)*soln.y[0]*Mpl)))
-# # Equilibrium abundances
-# xBeq = Neq(soln.y[3]*Tscal,mB)*(soln.t*aI(TT))**3
-# xGeq = Neq(soln.y[3]*Tscal,mG)*(soln.t*aI(TT))**3
-# xSMeq = NSMeq(soln.y[3]*Tscal)*(soln.t*aI(TT))**3
-
-# Plot
-# plt.loglog(soln.t, xBeq, label="XBeq")
-# plt.loglog(soln.t, xGeq, label="XGeq")
-# plt.loglog(soln.t, xSMeq, label='xSMeq')
-# plt.loglog(soln.t, Hcal, label='Hcal')
-# plt.loglog(soln.t, np.abs(soln.y[1]-xBeq), label='xB-xBeq')
-# plt.loglog(soln.t, np.abs(soln.y[2]-xGeq), label='xG-xGeq')
-
-# Components
-plt.loglog(soln.t, soln.y[0], label='Phi')
-plt.loglog(soln.t, soln.y[1], label='XB')
-plt.loglog(soln.t, soln.y[2], label='XG')
-plt.loglog(soln.t, soln.y[3], label='T')
-plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
-
-# # Contributions to Y_{B-L}
-# plt.loglog(soln.t, np.abs(DeltaGamma(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-xBeq)*np.sqrt(soln.t*aI(TT)**3)/Hcal), label='DeltaBL:DeltaGamma')
-# plt.loglog(soln.t, np.abs(np.sqrt(soln.t**-5*aI(TT)**-3)*xSMeq*delsig2(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-soln.y[2]*radeq(mB/(soln.y[3]*Tscal), mG/(soln.y[3]*Tscal)))/Hcal), label='DeltaBL:Deltasigma')
-# plt.loglog(soln.t, np.abs(3*soln.y[4]*np.sqrt(soln.t*aI(TT)**3)*(3*Gammar(mB, md, lpB, mB/(soln.y[3]*Tscal))*xBeq+
-#                                                     3*Gammar(mG, md, lpG, mG/(soln.y[3]*Tscal))*xGeq)/(2*xSMeq)/Hcal), label='DeltaBL:Gammar')
-# plt.loglog(soln.t, np.abs((3*soln.y[4]*np.sqrt(soln.t**-5*aI(TT)**-3)*(sigrq(mB, md, lpB, mB/(soln.y[3]*Tscal))*(soln.y[1]+2*xBeq)
-#                                                             +sigrq(mG, md, lpG, mG/(soln.y[3]*Tscal))*(soln.y[2]+2*xGeq))/2)/Hcal), label='DeltaBL:sigmar')
-# plt.loglog(soln.t,  np.abs(DeltaGamma(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-xBeq)*np.sqrt(soln.t*aI(TT)**3)
-#                            +np.sqrt(soln.t**-5*aI(TT)**-3)*xSMeq*delsig2(mB, md, np.sqrt(lpB*lpG), mB/(soln.y[3]*Tscal))*(soln.y[1]-soln.y[2]*radeq(mB/(soln.y[3]*Tscal), mG/(soln.y[3]*Tscal))))/Hcal, label="gamma+sigma")
-
-
-# plt.ylim(1e-5,1e30)
-# plt.xlim(1, tf)
-plt.legend()
-plt.show()
+# # Plot the evolution of the components for the imported benchmark
+test_params = params.copy()
+test_params.update({'BxB': 1e-2})
+components_plot(**test_params)
 
 def mX(y_func, x):
+    
+    mB = params['mB']
     
     return mB/(y_func(10**x)[3]*Tscal)
 
@@ -401,48 +392,70 @@ def YBL(y_func, x):
     return np.abs(y_func(10**x)[4]/(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2*gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
 
 
-# # contour plot
-# ##############################################################################
-# ##############################################################################
+# contour plot
+##############################################################################
+##############################################################################
 
 # Parameter ranges
-TR_vals = np.linspace(16, 17)
-BxB_vals = np.logspace(np.log10(0.5), np.log10(0.7))
+TR_vals = np.linspace(1, 30)
+BxB_vals = np.linspace(1e-2, 1)
 
-# Other benchmark values
-# mB = 30e3
-# mG = 10e3
-# md = 3*mB
-# l = 1
-# lpB = l
-# lpG = l
-
-# TR = 16.183673469387756
-# BxB = 0.5736065482096335
-# tf = 1e15
-# soln = boltzmann(**params) #boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-# y_func = soln.sol
-
-# Y_final = YBL(y_func, np.log10(tf))
-# print(Y_final)
 
 # Observed B-L yield
 Y_observed = 8.6*10**-10
+        
+def run_parameter_scan(TR_vals, BxB_vals, params, filename_prefix="yield"):
+    results = []
+    
+    tf = params['tf']
+
+    for TR in TR_vals:
+        for BxB in BxB_vals:
+            local_params = params.copy()
+            local_params.update({'TR': TR, 'BxB': BxB})
+
+            soln = boltzmann(**local_params)
+            y_func = soln.sol
+            y_final = YBL(y_func, np.log10(tf))
+
+            results.append({'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)})
+
+    # Save to CSV
+    filename = f"{filename_prefix}_{chosen_benchmark}.csv"
+    df = pd.DataFrame(results)
+    df.to_csv(filename, index=False)
+
+    return filename
+
+run_parameter_scan(TR_vals, BxB_vals, params)
+
+def plot_yield_comparison(filename, tolerance=1e-3):
+    df = pd.read_csv(filename)
+
+    colors = []
+    for y in df['Y_final']:
+        if abs(y - Y_observed) <= tolerance * Y_observed:
+            colors.append('black')  # close to observed
+        elif y < Y_observed:
+            colors.append('red')    # too low
+        else:
+            colors.append('blue')   # too high
+
+    plt.figure(figsize=(8, 6))
+    plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
+    plt.xlabel('TR')
+    plt.ylabel('BxB')
+    plt.title('Final Yield')
+    plt.show()
+    
+data = f"yield_{chosen_benchmark}.csv"    
+# plot_yield_comparison(data, tolerance=0.05)
+
+
+################################################################################
 
 # Initialize storage
-Y_vals = np.zeros((len(BxB_vals), len(TR_vals)))
-
-# for TR in TR_vals:
-#     for BxB in BxB_vals:
-        
-#         print(TR,BxB)
-            
-#         soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-#         y_func = soln.sol
-#         Y_final = YBL(y_func, np.log10(tf))
-        
-        
-#         print(Y_final)  
+# Y_vals = np.zeros((len(BxB_vals), len(TR_vals)))
 
 # def run_single_point(args):
 #     i, j, BxB, TR = args
