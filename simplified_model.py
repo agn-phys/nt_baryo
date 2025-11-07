@@ -75,7 +75,7 @@ def IBB(x):
        return 6*(8/x + 4/x**2)
    return 6*((kn(3,x)/kn(2,x))**2-(kn(1,x)/kn(2,x))**2)
 
-def sigSM(mr, m0, l, x):
+def sigSM(mr, m0, l, x): # sigma_r in the draft
     
     return 9*l**4*mr**2*IBB(x)/(256*np.pi*m0**4)
 
@@ -375,22 +375,20 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     plt.legend()
     plt.show() 
 
-# # Plot the evolution of the components for the imported benchmark
-test_params = params.copy()
-test_params.update({'BxB': 1e-2})
-components_plot(**test_params)
-
-def mX(y_func, x):
-    
-    mB = params['mB']
-    
-    return mB/(y_func(10**x)[3]*Tscal)
+# Plot the evolution of the components for some test values
+test_params = params.copy() # Create copy of params, not to overwrite it
+test_params.update({'BxB': 1e-1}) # Change value of BxB as a test
+components_plot(**params) # Plot the evolution of the components
 
 
 def YBL(y_func, x):
     
     return np.abs(y_func(10**x)[4]/(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2*gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
 
+# Print B-L yield for params
+soln = boltzmann(**params)
+y_func = soln.sol
+print(YBL(y_func, np.log10(params['tf'])))
 
 # contour plot
 ##############################################################################
@@ -398,7 +396,7 @@ def YBL(y_func, x):
 
 # Parameter ranges
 TR_vals = np.linspace(1, 30)
-BxB_vals = np.linspace(1e-2, 1)
+BxB_vals = np.linspace(1e-1, 1)
 
 
 # Observed B-L yield
@@ -427,7 +425,7 @@ def run_parameter_scan(TR_vals, BxB_vals, params, filename_prefix="yield"):
 
     return filename
 
-run_parameter_scan(TR_vals, BxB_vals, params)
+# run_parameter_scan(TR_vals, BxB_vals, params)
 
 def plot_yield_comparison(filename, tolerance=1e-3):
     df = pd.read_csv(filename)
@@ -449,155 +447,28 @@ def plot_yield_comparison(filename, tolerance=1e-3):
     plt.show()
     
 data = f"yield_{chosen_benchmark}.csv"    
-# plot_yield_comparison(data, tolerance=0.05)
+plot_yield_comparison(data, tolerance=0.05)
 
 
 ################################################################################
-
-# Initialize storage
-# Y_vals = np.zeros((len(BxB_vals), len(TR_vals)))
-
-# def run_single_point(args):
-#     i, j, BxB, TR = args
-#     try:
-#         soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-#         y_func = soln.sol
-#         Y = YBL(y_func, np.log10(tf))
-#         return (i, j, Y)
-#     except Exception as e:
-#         # Return NaN if the solver fails
-#         print(f"Warning: failed for BxB={BxB:.2e}, TR={TR:.2f} ({e})")
-#         return (i, j, np.nan)
-
-# tasks = [(i, j, BxB, TR) for i, BxB in enumerate(BxB_vals) for j, TR in enumerate(TR_vals)]
-
-# with ProcessPoolExecutor() as executor:
-#     for res in as_completed([executor.submit(run_single_point, t) for t in tasks]):
-#         i, j, Y = res.result()
-#         Y_vals[i, j] = Y
-
-# # for i, BxB in enumerate(BxB_vals):
-# #     for j, TR in enumerate(TR_vals):
-# #         soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-# #         y_func = soln.sol
-# #         Y_vals[i, j] = YBL(y_func, np.log10(tf))
-        
-# Y_ratio = Y_vals / Y_observed
-
-# fig, ax = plt.subplots(figsize=(7, 5))
-
-# valid = np.isfinite(Y_ratio)
-# levels = [-np.inf, -0.1, 0.1, np.inf]
-# colors = ['blue', 'lightgray', 'red']
-
-# c = ax.contourf(
-#     TR_vals, BxB_vals, np.log10(Y_ratio, where=valid),
-#     levels=levels,  # slightly smooth near the equality
-#     colors=colors,
-#     alpha=0.7
-# )
-
-# try:
-#     cs = ax.contour(TR_vals, BxB_vals, Y_ratio, levels=[1], colors='black', linewidths=2)
-#     # ax.clabel(cs, inline=True, fontsize=10, fmt='Observed value')
-# except Exception:
-#     print("No contour found for observed value (no crossing detected).")
-
-
-# # cs = ax.contour(TR_vals, BxB_vals, Y_ratio, levels=[1], colors='black', linewidths=2)
-# # ax.clabel(cs, inline=True, fontsize=10, fmt='Observed value')
-
-# ax.set_yscale('log')
-# ax.set_xlabel(r"$T_R$")
-# ax.set_ylabel(r"$B_{X_2}$")
-# ax.set_title("Final yield $Y_{B-L}$ relative to observed value")
-
-# sm = plt.cm.ScalarMappable(cmap='coolwarm')
-# sm.set_array([])
-# plt.colorbar(sm, ax=ax, label=r"$\log_{10}(Y/Y_{\mathrm{obs}})$")
-
-# plt.show()
-
 ################################################################################
 
-# YBL_vec = np.vectorize(YBL_relic, otypes=[float])
-# x, y = np.meshgrid(TR_vals, BxB_vals)
-
-# for (TR, tf) in zip(TR_vals, tf_vals):
-#     for BxB in BxB_vals:
-#         soln = boltzmann(tf, l, l, mG, mB, md, BxB, TR)
-#         y_func = soln.sol
-#         YBL_matrix = YBL_vec(tf, lpB, lpG, mG, mB, md, BxB, TR)
-        
-#         plt.contourf(x, y, YBL_vec(tf, lpB, lpG, mG, mB, md, y, x))
-
-# plt.show()
-
-# ################################################################################
-# ################################################################################
-
-# TR_values = np.linspace(1, 30, 10) 
-# lambda_values = np.linspace(0.7, 1, 5)
-# tf_values = np.array([10**15, 10**15, 10**15, 10**15, 10**15])
-
-# TR_match = []
-# lambda_match = []
-
-# points, values = [], []
-# y_observed = 8.6*10**-10
-# for (TR, tf) in zip(TR_values, tf_values):
-#     for l in lambda_values:
-#         soln = boltzmann(tf, l, l, mG, mB, md, BxB, TR)
-#         y_func = soln.sol
-        
-#         try:
-#             y_yield = YBL(y_func, np.log10(tf))
-#             points.append((TR, l))
-#             values.append(y_yield)
-#         except Exception as e:
-#             print(f"Failed for TR={TR}, lambda={l}: {e}")
-#             continue
-    
-#     #     if np.isclose(y_yield, y_observed, atol=7e-10): 
-#     #         TR_match.append(TR)
-#     #         lambda_match.append(l)
-
-
-#     # plt.scatter(lambda_match, TR_match, color='red')
-
-# points = np.array(points)
-# values = np.array(values)
-
-# TR_grid, L_grid = np.meshgrid(
-#     np.linspace(min(TR_values), max(TR_values), 100),
-#     np.linspace(min(lambda_values), max(lambda_values), 100)
-# )
-# Y_grid = griddata(points, values, (TR_grid, L_grid), method='linear')
-
-# cs = plt.contourf(Y_grid, levels=[10**-11, 8.6*10**-10, 10**-9],
-#     colors=['#808080', '#A0A0A0', '#C0C0C0'], extend='both')
-# cs.cmap.set_over('red')
-# cs.cmap.set_under('blue')
-# cs.changed()
-
-# plt.show()
-
-
-# plt.figure(figsize=(7, 5))
-# contours = plt.contour(TR_grid, L_grid, Y_grid, levels=[y_observed], colors='r')
-# plt.clabel(contours, inline=True, fontsize=10)
-# plt.pcolormesh(TR_grid, L_grid, Y_grid, shading='auto', cmap='viridis')
-# plt.colorbar(label=r'$Y_{BL}$')
-# plt.xlabel(r'$T_R$')
-# plt.ylabel(r'$\lambda$')
-# plt.title(r'Contour where $Y_{BL} = %.1e$' % y_observed)
-# plt.tight_layout()
-# plt.show()
-
+# From here: code needs to be updated
 
 # m_x vs Y plot
 ################################################################################
 ################################################################################
+
+# soln = boltzmann(**params)
+# y_func = soln.sol
+
+# def mX(y_func, x):
+#     """
+#     Define the evolution variable
+#     """
+#     mB = params['mB']
+
+#     return mB/(y_func(10**x)[3]*Tscal)
 
 # # # Running over TR
 # # ##################
