@@ -270,7 +270,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
 
 # Parameters
 def load_parameters(filename):
-    path = os.path.join("benchmarks_in", filename)
+    path = fr"benchmarks_in/{filename}" #os.path.join("benchmarks_in", filename)
     with open(path, 'r') as f:
         params = json.load(f)
     return params
@@ -375,11 +375,6 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     plt.legend()
     plt.show() 
 
-# # Plot the evolution of the components for some test values
-# test_params = params.copy() # Create copy of params, not to overwrite it
-# test_params.update({'BxB': 1e-1}) # Change value of BxB as a test
-# components_plot(**params) # Plot the evolution of the components
-
 
 def YBL(y_func, x):
     
@@ -387,10 +382,6 @@ def YBL(y_func, x):
                   /(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2
                     *gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
 
-# # Print B-L yield for params
-# soln = boltzmann(**params)
-# y_func = soln.sol
-# print(YBL(y_func, np.log10(params['tf'])))
 
 # Functions for contour plot
 ##############################################################################
@@ -399,7 +390,7 @@ def YBL(y_func, x):
 # Observed B-L yield
 Y_observed = 8.6*10**-10
         
-def run_parameter_scan(TR_vals, BxB_vals, params, filename):
+def parameter_scan(TR_vals, BxB_vals, params, filename):
     results = []
     
     tf = params['tf']
@@ -422,24 +413,54 @@ def run_parameter_scan(TR_vals, BxB_vals, params, filename):
 
     return filename
 
-def plot_yield_comparison(filename, tolerance=1e-3):
-    df = pd.read_csv(filename)
+def plot_yield_comparison(filename, yield_color, tolerance=1e-3, only_close=False):
+    """
+    Plot yield comparison.
+    
+    Parameters
+    ----------
+    filename : str
+        CSV file with TR, BxB, Y_final columns
+    tolerance : float
+        Fractional tolerance around Y_observed (default 1e-3)
+    only_close : bool
+        If True, only plot points close to Y_observed (black); default False plots all.
+    """
+    
+    params = load_parameters(f"{filename}.json")
+    yield_path = f"parameter_scans/yield_{filename}.csv"
+    df = pd.read_csv(yield_path)
 
-    colors = []
-    for y in df['Y_final']:
-        if abs(y - Y_observed) <= tolerance * Y_observed:
-            colors.append('black')  # close to observed
-        elif y < Y_observed:
-            colors.append('red')    # too low
-        else:
-            colors.append('blue')   # too high
+    if only_close:
+        # Filter to only points within tolerance of observed yield
+        mask = (df['Y_final'].apply(lambda y: abs(y - Y_observed) <= tolerance * Y_observed))
+        df_plot = df[mask]
+        
+        # plt.figure(figsize=(8, 6))
+        plt.scatter(df_plot['TR'], df_plot['BxB'], c=yield_color, s=50, 
+                    label=fr"{params['mB']:.1e}, {params['mG']:.1e}, {params['md']:.1e}")
+        plt.xlabel('TR')
+        plt.ylabel('BxB')
+        plt.title(f'Final Yield (close to observed, ±{tolerance*100:.1f}%)')
+        plt.legend(title='mB, mG, md (GeV)')
+        # plt.show()
+    else:
+        # Original behavior: plot all points with colors
+        colors = []
+        for y in df['Y_final']:
+            if abs(y - Y_observed) <= tolerance * Y_observed:
+                colors.append('black')  # close to observed
+            elif y < Y_observed:
+                colors.append('red')    # too low
+            else:
+                colors.append('blue')   # too high
 
-    plt.figure(figsize=(8, 6))
-    plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
-    plt.xlabel('TR')
-    plt.ylabel('BxB')
-    plt.title('Final Yield')
-    plt.show()
+        plt.figure(figsize=(8, 6))
+        plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
+        plt.xlabel('TR')
+        plt.ylabel('BxB')
+        plt.title('Final Yield')
+        # plt.show()
 
 
 
