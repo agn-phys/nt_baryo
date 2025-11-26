@@ -270,14 +270,14 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
 
 # Parameters
 def load_parameters(filename):
-    path = os.path.join("benchmarks_init", filename)
+    path = os.path.join("benchmarks_in", filename)
     with open(path, 'r') as f:
         params = json.load(f)
     return params
 
-chosen_benchmark = 'benchmark_obs_yield.json'
-params = load_parameters(chosen_benchmark)
-print("Imported params:", params)
+# Functions for evolution plots
+##############################################################################
+##############################################################################
 
 def components_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     """
@@ -375,34 +375,31 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     plt.legend()
     plt.show() 
 
-# Plot the evolution of the components for some test values
-test_params = params.copy() # Create copy of params, not to overwrite it
-test_params.update({'BxB': 1e-1}) # Change value of BxB as a test
-components_plot(**params) # Plot the evolution of the components
+# # Plot the evolution of the components for some test values
+# test_params = params.copy() # Create copy of params, not to overwrite it
+# test_params.update({'BxB': 1e-1}) # Change value of BxB as a test
+# components_plot(**params) # Plot the evolution of the components
 
 
 def YBL(y_func, x):
     
-    return np.abs(y_func(10**x)[4]/(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2*gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
+    return np.abs(y_func(10**x)[4]
+                  /(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2
+                    *gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
 
-# Print B-L yield for params
-soln = boltzmann(**params)
-y_func = soln.sol
-print(YBL(y_func, np.log10(params['tf'])))
+# # Print B-L yield for params
+# soln = boltzmann(**params)
+# y_func = soln.sol
+# print(YBL(y_func, np.log10(params['tf'])))
 
-# contour plot
+# Functions for contour plot
 ##############################################################################
 ##############################################################################
-
-# Parameter ranges
-TR_vals = np.linspace(1, 30)
-BxB_vals = np.linspace(1e-1, 1)
-
 
 # Observed B-L yield
 Y_observed = 8.6*10**-10
         
-def run_parameter_scan(TR_vals, BxB_vals, params, filename_prefix="yield"):
+def run_parameter_scan(TR_vals, BxB_vals, params, filename):
     results = []
     
     tf = params['tf']
@@ -419,13 +416,11 @@ def run_parameter_scan(TR_vals, BxB_vals, params, filename_prefix="yield"):
             results.append({'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)})
 
     # Save to CSV
-    filename = f"{filename_prefix}_{chosen_benchmark}.csv"
+    filename = f"parameter_scans/yield_{filename}.csv"
     df = pd.DataFrame(results)
     df.to_csv(filename, index=False)
 
     return filename
-
-# run_parameter_scan(TR_vals, BxB_vals, params)
 
 def plot_yield_comparison(filename, tolerance=1e-3):
     df = pd.read_csv(filename)
@@ -445,9 +440,7 @@ def plot_yield_comparison(filename, tolerance=1e-3):
     plt.ylabel('BxB')
     plt.title('Final Yield')
     plt.show()
-    
-data = f"yield_{chosen_benchmark}.csv"    
-plot_yield_comparison(data, tolerance=0.05)
+
 
 
 ################################################################################
