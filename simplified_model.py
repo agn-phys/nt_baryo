@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 # import scipy.integrate as integrate
 # import matplotlib.cm as cm
 # import scipy.special as sp
+import functools
 
 from scipy.special import kn
 from scipy.integrate import solve_ivp
@@ -18,15 +19,23 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import decimal
 decimal.getcontext().prec = 100
 
-# Define the number of relativistic degrees of freedom
+# Cached Bessel function to avoid repeated expensive evaluations
+# kn(n, x) is called repeatedly with overlapping argument values during ODE integration
+@functools.lru_cache(maxsize=256)
+def kn_cached(n, x):
+    """Cached wrapper for scipy.special.kn. Stores up to 256 unique (n,x) pairs."""
+    return kn(int(n), float(x))
 
+# Define the number of relativistic degrees of freedom
 a0R = 1.21
 a1R = np.array([0.572, 0.330, 0.579, 0.138, 0.108])
 a2R = np.array([-8.77, -2.95, -1.80, -0.162, 3.76])
 a3R = np.array([0.682, 1.01, 0.165, 0.934, 0.869])
 
-
 def gR(t):
+    """
+    Effective number of relativistic degrees of freedom as a function of log(T).
+    """
     
     return np.exp(a0R + sum(a1R[i]*(1+np.tanh((t-a2R[i])/a3R[i]))
                             for i in range(5)))
@@ -50,10 +59,11 @@ gR_derivative_func = sym.lambdify(params, dgRSym, 'numpy')
 
 # Define a function equivalent to gR'(t)
 def dgR(t):
-    
-    T = np.log(t)
-    
-    return 1/t*gR_derivative_func(T, a0R, *a1R, *a2R, *a3R)
+    """
+    Derivative of gR with respect to log(T).
+    Takes log(T) as input (same as gR), not raw temperature.
+    """
+    return gR_derivative_func(t, a0R, *a1R, *a2R, *a3R)
     
 a0S = 1.36
 a1S = np.array([0.498, 0.327, 0.579, 0.140, 0.109])
@@ -71,9 +81,9 @@ def gS(t):
 ### NrNr->qqbar
 def IBB(x):
    
-   if kn(2,x) == 0 or np.isnan(kn(2,x)):
+   if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return 6*(8/x + 4/x**2)
-   return 6*((kn(3,x)/kn(2,x))**2-(kn(1,x)/kn(2,x))**2)
+   return 6*((kn_cached(3,x)/kn_cached(2,x))**2-(kn_cached(1,x)/kn_cached(2,x))**2)
 
 def sigSM(mr, m0, l, x): # sigma_r in the draft
     
@@ -82,9 +92,9 @@ def sigSM(mr, m0, l, x): # sigma_r in the draft
 ### N1N2->qqbar
 def F12(x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return 3+12/x+30/x**2
-    return 2*kn(4,x)/kn(2,x)+1
+    return 2*kn_cached(4,x)/kn_cached(2,x)+1
 
 def sig12(mr, m0, l, x):
     
@@ -93,9 +103,9 @@ def sig12(mr, m0, l, x):
 ### N2q->N1q & N1q->N2q
 def Fq(x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return 4*(9+48/x+120/x*2)
-    return 4*(8*kn(4,x)/kn(2,x)+1)
+    return 4*(8*kn_cached(4,x)/kn_cached(2,x)+1)
 
 def sigq(mr, m0, l, x):
     
@@ -105,9 +115,9 @@ def sigq(mr, m0, l, x):
 ### Nrqbar -> qq & Nrq -> qbarqbar
 def Frq(x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return 4*(6 + 30/x + 75/x**2)
-    return 4*(5*kn(4,x)/kn(2,x)+1)
+    return 4*(5*kn_cached(4,x)/kn_cached(2,x)+1)
 
 def sigrq(mr, m0, l, x):
     
@@ -117,31 +127,31 @@ def sigrq(mr, m0, l, x):
 ### Nr -> qqq & Nr -> qbarqbarqbar (B-violating)
 def Gammar(mr, m0, l, x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return (117*l**4*mr**5)/((1024*np.pi**3)*m0**4)
-    return 117*l**4*mr**5*kn(1,x)/(1024*np.pi**3*m0**4*kn(2,x))
+    return 117*l**4*mr**5*kn_cached(1,x)/(1024*np.pi**3*m0**4*kn_cached(2,x))
 
 ### N2->N1qqbar (B-conserving)
 def Gamma12(mr, m0, l, x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return (9*l**4*mr**5)/((1024*np.pi**3)*m0**4)
-    return 9*l**4*mr**5*kn(1,x)/(1024*np.pi**3*m0**4*kn(2,x))
+    return 9*l**4*mr**5*kn_cached(1,x)/(1024*np.pi**3*m0**4*kn_cached(2,x))
 
 ## 4. Asymmetries in B-violating processes
 ### DeltaGamma
 def DeltaGamma(mr, m0, l, x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return (9*l**6*mr**7)/((40960*np.pi**4)*m0**6)
-    return 9*l**6*mr**7*kn(1,x)/(40960*np.pi**4*m0**6*kn(2,x))
+    return 9*l**6*mr**7*kn_cached(1,x)/(40960*np.pi**4*m0**6*kn_cached(2,x))
 
 ### Deltasigma2
 def Fsig2(x):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
        return 1 + 12/x + 78/x**2
-    return kn(4,x)/kn(2,x)+6*kn(5,x)/(x*kn(2,x))
+    return kn_cached(4,x)/kn_cached(2,x)+6*kn_cached(5,x)/(x*kn_cached(2,x))
 
 def delsig2(mr, m0, l, x):
     
@@ -149,18 +159,20 @@ def delsig2(mr, m0, l, x):
 
 # Equilibrium distributions
 def Neq(y, mdm):
+    """Compute equilibrium number density for BSM states"""
     
-    return mdm**2*y*kn(2,mdm/y)/(2*np.pi**2)
+    return mdm**2*y*kn_cached(2,mdm/y)/(2*np.pi**2)
 
 def NSMeq(y):
+    """Compute equilibrium number density for SM states"""
     
     return 2/(2*np.pi**2)*y**3
 
 def radeq(x, y):
     
-    if kn(2,x) == 0 or np.isnan(kn(2,x)):
-       return (x/y)**2*kn(2, 300)
-    return (x/y)**2*kn(2,x)/kn(2,y)
+    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
+       return (x/y)**2*kn_cached(2, 300)
+    return (x/y)**2*kn_cached(2,x)/kn_cached(2,y)
 
 # Constants
 Mpl = 1.22e19 # GeV
@@ -187,51 +199,108 @@ def Lambda(T):
 
 
 def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
+    """
+    Solve the baryo/leptogenesis Boltzmann equations.
+    
+    Parameters
+    ----------
+    tf : float
+        Integration time (in natural units)
+    lpB, lpG : float
+        Coupling parameters
+    mG, mB : float
+        Mass parameters for BSM states
+    md : float
+        Mass parameter for squarks
+    BxB : float
+        xB branching ratio parameter
+    TR : float
+        Reheating temperature parameter
+    """
     
     def deriv(A, y):
         
         # Define components
         phi, xB, xG, T, DeltaBL = y
         
-        # Define functions
-        Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
-                            (mB*xB
-                            +mG*xG
-                            +1/90*np.pi**2*gR(np.log(T*Tscal))*(T*Tscal)**4*(A*aI(TT))**3
-                            +Lambda(TT)*phi*Mpl)))
-        xBeq = Neq(T*Tscal,mB)*(A*aI(TT))**3
-        xGeq = Neq(T*Tscal,mG)*(A*aI(TT))**3
-        xSMeq = NSMeq(T*Tscal)*(A*aI(TT))**3
-        
+        # Precompute frequently-used expressions to avoid redundant work
+        T_Tscal = T * Tscal
+        logT = np.log(T_Tscal)
+        gR_log = gR(logT)
+        gS_log = gS(logT)
+        dgR_val = dgR(logT)  
+
+        ai_TT = aI(TT)
+        A_aiT_cubed = (A * ai_TT) ** 3
+        sqrt_A_aiT_cubed = np.sqrt(A * ai_TT ** 3)
+        sqrt_A_inv5_aiT_inv3 = np.sqrt(A ** -5 * ai_TT ** -3)
+
+        # Hubble parameter
+        Hcal = np.sqrt(np.abs(1 / (3 * Mpl ** 2) *
+                             (mB * xB
+                              + mG * xG
+                              + 1 / 90 * np.pi ** 2 * gR_log * (T_Tscal) ** 4 * A_aiT_cubed
+                              + Lambda(TT) * phi * Mpl)))
+
+        # Equilibrium abundances (reuse A_aiT_cubed)
+        xBeq = Neq(T_Tscal, mB) * A_aiT_cubed
+        xGeq = Neq(T_Tscal, mG) * A_aiT_cubed
+        xSMeq = NSMeq(T_Tscal) * A_aiT_cubed
+
+        # Precompute cross-section / rate function arguments
+        x_arg_B = mB / T_Tscal
+        x_arg_G = mG / T_Tscal
+        sqrt_lp_prod = np.sqrt(lpB * lpG)
+
+        sigSM_B = sigSM(mB, md, lpB, x_arg_B)
+        sigrq_B = sigrq(mB, md, lpB, x_arg_B)
+        sigq_B = sigq(mB, md, sqrt_lp_prod, x_arg_B)
+        sig12_B = sig12(mB, md, sqrt_lp_prod, x_arg_B)
+        Gammar_B = Gammar(mB, md, lpB, x_arg_B)
+        Gamma12_B = Gamma12(mB, md, sqrt_lp_prod, x_arg_B)
+
+        sigSM_G = sigSM(mG, md, lpG, x_arg_G)
+        sigrq_G = sigrq(mG, md, lpG, x_arg_G)
+        Gammar_G = Gammar(mG, md, lpG, x_arg_G)
+
+        radeq_val = radeq(x_arg_B, x_arg_G)
+
         # Boltzmann equations
-        phidot = -GammaPhi(TR)*phi*np.sqrt(A*aI(TT)**3)/Hcal
-        xBdot = (-sigSM(mB, md, lpB, mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*(xB**2-xBeq**2)
-                -sigrq(mB, md, lpB, mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*xSMeq*(xB-xBeq)
-                -sigq(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*xSMeq*(xB-xG*radeq(mB/(T*Tscal), mG/(T*Tscal)))
-                -sig12(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*(xB*xG-xBeq*xGeq)
-                -Gammar(mB, md, lpB, mB/(T*Tscal))*np.sqrt(A*aI(TT)**3)*(xB-xBeq)
-                -Gamma12(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A*aI(TT)**3)*(xB-xG*radeq(mB/(T*Tscal), mG/(T*Tscal)))
-                +Lambda(TT)*np.sqrt(A*aI(TT)**3)*BxB*GammaPhi(TR)*phi*Mpl/mPhi
-                )/Hcal
-        xGdot = (-sigSM(mG, md, lpG, mG/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*(xG**2-xGeq**2)
-                -sigrq(mG, md, lpG, mG/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*xSMeq*(xG-xGeq)
-                +sigq(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*xSMeq*(xB-xG*radeq(mB/(T*Tscal), mG/(T*Tscal)))
-                -sig12(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A**-5*aI(TT)**-3)*(xB*xG-xBeq*xGeq) # check
-                -Gammar(mG, md, lpG, mG/(T*Tscal))*np.sqrt(A*aI(TT)**3)*(xG-xGeq)
-                +Gamma12(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*np.sqrt(A*aI(TT)**3)*(xB-xG*radeq(mB/(T*Tscal), mG/(T*Tscal)))
-                +Lambda(TT)*np.sqrt(A*aI(TT)**3)*BxG*GammaPhi(TR)*phi*Mpl/mPhi
-                )/Hcal
-        Tdot = 1/(1+(T*Tscal*dgR(T*Tscal)/(4*gR(np.log(T*Tscal)))))*(
-            -T/A*gS(np.log(T*Tscal))/gR(np.log(T*Tscal))
-            +(gS(np.log(T*Tscal))*GammaPhi(TR)*Lambda(TT)*np.sqrt(A**-5*aI(TT)**-3)*phi*Mpl/
-                (3/45*gR(np.log(T*Tscal))*2*np.pi**2*gS(np.log(T*Tscal))*(T*Tscal)**3*Hcal*Tscal)))
-        DeltaBLdot = (DeltaGamma(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*(xB-xBeq)*np.sqrt(A*aI(TT)**3)
-                    +np.sqrt(A**-5*aI(TT)**-3)*xSMeq*delsig2(mB, md, np.sqrt(lpB*lpG), mB/(T*Tscal))*(xB-xG*radeq(mB/(T*Tscal), mG/(T*Tscal)))
-                    -3*DeltaBL*np.sqrt(A*aI(TT)**3)*(3*Gammar(mB, md, lpB, mB/(T*Tscal))*xBeq+
-                                                    3*Gammar(mG, md, lpG, mG/(T*Tscal))*xGeq)/(2*xSMeq)
-                    -3*DeltaBL*np.sqrt(A**-5*aI(TT)**-3)*(sigrq(mB, md, lpB, mB/(T*Tscal))*(xB+2*xBeq)
-                                                            +sigrq(mG, md, lpG, mG/(T*Tscal))*(xG+2*xGeq))/2
-                    )/Hcal
+        phidot = -GammaPhi(TR) * phi * sqrt_A_aiT_cubed / Hcal
+
+        xBdot = (
+            -sigSM_B * sqrt_A_inv5_aiT_inv3 * (xB ** 2 - xBeq ** 2)
+            -sigrq_B * sqrt_A_inv5_aiT_inv3 * xSMeq * (xB - xBeq)
+            -sigq_B * sqrt_A_inv5_aiT_inv3 * xSMeq * (xB - xG * radeq_val)
+            -sig12_B * sqrt_A_inv5_aiT_inv3 * (xB * xG - xBeq * xGeq)
+            -Gammar_B * sqrt_A_aiT_cubed * (xB - xBeq)
+            -Gamma12_B * sqrt_A_aiT_cubed * (xB - xG * radeq_val)
+            +Lambda(TT) * sqrt_A_aiT_cubed * BxB * GammaPhi(TR) * phi * Mpl / mPhi
+        ) / Hcal
+
+        xGdot = (
+            -sigSM_G * sqrt_A_inv5_aiT_inv3 * (xG ** 2 - xGeq ** 2)
+            -sigrq_G * sqrt_A_inv5_aiT_inv3 * xSMeq * (xG - xGeq)
+            +sigq_B * sqrt_A_inv5_aiT_inv3 * xSMeq * (xB - xG * radeq_val)
+            -sig12_B * sqrt_A_inv5_aiT_inv3 * (xB * xG - xBeq * xGeq)
+            -Gammar_G * sqrt_A_aiT_cubed * (xG - xGeq)
+            +Gamma12_B * sqrt_A_aiT_cubed * (xB - xG * radeq_val)
+            +Lambda(TT) * sqrt_A_aiT_cubed * BxG * GammaPhi(TR) * phi * Mpl / mPhi
+        ) / Hcal
+
+        denom_Tdot = 1 + (T * Tscal * dgR_val / (4 * gR_log))
+        Tdot = 1 / denom_Tdot * (
+            -T / A * gS_log / gR_log
+            + (gS_log * GammaPhi(TR) * Lambda(TT) * sqrt_A_inv5_aiT_inv3 * phi * Mpl
+               / (3 / 45 * gR_log * 2 * np.pi ** 2 * gS_log * (T_Tscal) ** 3 * Hcal * Tscal))
+        )
+
+        DeltaBLdot = (
+            DeltaGamma(mB, md, sqrt_lp_prod, x_arg_B) * (xB - xBeq) * sqrt_A_aiT_cubed
+            +sqrt_A_inv5_aiT_inv3 * xSMeq * delsig2(mB, md, sqrt_lp_prod, x_arg_B) * (xB - xG * radeq_val)
+            -3 * DeltaBL * sqrt_A_aiT_cubed * (3 * Gammar_B * xBeq + 3 * Gammar_G * xGeq) / (2 * xSMeq)
+            -3 * DeltaBL * sqrt_A_inv5_aiT_inv3 * (sigrq_B * (xB + 2 * xBeq) + sigrq_G * (xG + 2 * xGeq)) / 2
+        ) / Hcal
         
         system = np.array([phidot, xBdot, xGdot, Tdot, DeltaBLdot])
         # zero out derivatives if phi<0
@@ -255,7 +324,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         deriv, 
         (t0, tf), 
         y0, 
-        method='BDF', # Slower than LSODA but behaves better when stiff
+        method='Radau',  # More robust for stiff systems; LSODA fails on convergence
         dense_output=True
         )
     
@@ -279,25 +348,13 @@ def load_parameters(filename):
 ##############################################################################
 ##############################################################################
 
-def components_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
+def components_plot(params, use_jacobian=False):
     """
     Plot the evolution of the components of the Boltzmann equations
     """
     
-    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-    y_func = soln.sol
-
-    # Hubble parameter
-    Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
-                                (mB*soln.y[1]
-                                +mG*soln.y[2]
-                                +1/90*np.pi**2*gR(np.log(soln.y[3]*Tscal))*(soln.y[3]*Tscal)**4*(soln.t*aI(TT))**3
-                                +Lambda(TT)*soln.y[0]*Mpl)))
-    
-    # Equilibrium abundances
-    xBeq = Neq(soln.y[3]*Tscal,mB)*(soln.t*aI(TT))**3
-    xGeq = Neq(soln.y[3]*Tscal,mG)*(soln.t*aI(TT))**3
-    xSMeq = NSMeq(soln.y[3]*Tscal)*(soln.t*aI(TT))**3
+    soln = boltzmann(**params, use_jacobian=use_jacobian)
+    tf = params['tf']
     
     # Components
     plt.loglog(soln.t, soln.y[0], label='Phi')
@@ -350,7 +407,7 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
     y_func = soln.sol
     
-        # Hubble parameter
+    # Hubble parameter
     Hcal = np.sqrt(np.abs(1/(3*Mpl**2)*
                                 (mB*soln.y[1]
                                 +mG*soln.y[2]
@@ -389,29 +446,107 @@ def YBL(y_func, x):
 
 # Observed B-L yield
 Y_observed = 8.6*10**-10
-        
-def parameter_scan(TR_vals, BxB_vals, params, filename):
-    results = []
+
+def _solve_single_point(args):
+    """
+    Worker function for parallel parameter_scan.
+    Solves a single ODE point and returns result dict.
+    Must be at module level to be picklable by ProcessPoolExecutor.
+    
+    Parameters
+    ----------
+    args : tuple
+        (TR, BxB, local_params, tf) where local_params is a dict with all params
+    
+    Returns
+    -------
+    dict
+        Result dict with keys: TR, BxB, Y_final
+    """
+    TR, BxB, local_params, tf = args
+    try:
+        soln = boltzmann(**local_params)
+        y_func = soln.sol
+        y_final = YBL(y_func, np.log10(tf))
+        return {'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)}
+    except Exception as e:
+        print(f"Error at TR={TR}, BxB={BxB}: {e}")
+        return {'TR': TR, 'BxB': BxB, 'Y_final': np.nan}
+
+def parameter_scan(TR_vals, BxB_vals, params, filename, parallelize=False):
+    """
+    Run parameter scan over TR and BxB values, solving ODE for each combination.
+    
+    Parameters
+    ----------
+    TR_vals : array-like
+        Reheating temperature values to scan
+    BxB_vals : array-like
+        Baryon asymmetry values to scan
+    params : dict
+        Physics parameters (tf, lpB, lpG, mG, mB, md, etc.)
+    filename : str
+        Output filename (without "parameter_scans/" prefix or ".csv" suffix)
+    parallelize : bool, default=False
+        If True, use ProcessPoolExecutor to solve multiple ODE systems simultaneously
+        on different CPU cores (~4× speedup with 4 cores). If False, use sequential
+        solving (original behavior).
+    
+    Returns
+    -------
+    str
+        Path to saved CSV file with columns: TR, BxB, Y_final
+    """
     
     tf = params['tf']
+    
+    if not parallelize:
+        # Original sequential implementation
+        results = []
+        for TR in TR_vals:
+            for BxB in BxB_vals:
+                local_params = params.copy()
+                local_params.update({'TR': TR, 'BxB': BxB})
 
-    for TR in TR_vals:
-        for BxB in BxB_vals:
-            local_params = params.copy()
-            local_params.update({'TR': TR, 'BxB': BxB})
+                soln = boltzmann(**local_params)
+                y_func = soln.sol
+                y_final = YBL(y_func, np.log10(tf))
 
-            soln = boltzmann(**local_params)
-            y_func = soln.sol
-            y_final = YBL(y_func, np.log10(tf))
-
-            results.append({'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)})
+                results.append({'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)})
+    else:
+        # Parallel implementation using ProcessPoolExecutor
+        results = []
+        
+        # Prepare all tasks
+        tasks = []
+        for TR in TR_vals:
+            for BxB in BxB_vals:
+                local_params = params.copy()
+                local_params.update({'TR': TR, 'BxB': BxB})
+                tasks.append((TR, BxB, local_params, tf))
+        
+        # Execute in parallel with progress tracking
+        import multiprocessing
+        n_workers = min(4, multiprocessing.cpu_count())
+        
+        print(f"Running parameter scan in parallel with {n_workers} workers ({len(tasks)} tasks)...")
+        
+        with ProcessPoolExecutor(max_workers=n_workers) as executor:
+            futures = {executor.submit(_solve_single_point, task): task for task in tasks}
+            
+            for i, future in enumerate(as_completed(futures)):
+                result = future.result()
+                results.append(result)
+                if (i + 1) % max(1, len(tasks) // 10) == 0:
+                    print(f"  Completed {i+1}/{len(tasks)} tasks")
 
     # Save to CSV
-    filename = f"parameter_scans/yield_{filename}.csv"
+    csv_filename = f"parameter_scans/yield_{filename}.csv"
     df = pd.DataFrame(results)
-    df.to_csv(filename, index=False)
+    df.to_csv(csv_filename, index=False)
 
-    return filename
+    return csv_filename
+
 
 def plot_yield_comparison(filename, yield_color, tolerance=1e-3, only_close=False):
     """
@@ -436,16 +571,15 @@ def plot_yield_comparison(filename, yield_color, tolerance=1e-3, only_close=Fals
         mask = (df['Y_final'].apply(lambda y: abs(y - Y_observed) <= tolerance * Y_observed))
         df_plot = df[mask]
         
-        # plt.figure(figsize=(8, 6))
         plt.scatter(df_plot['TR'], df_plot['BxB'], c=yield_color, s=50, 
                     label=fr"{params['mB']:.1e}, {params['mG']:.1e}, {params['md']:.1e}")
         plt.xlabel('TR')
         plt.ylabel('BxB')
         plt.title(f'Final Yield (close to observed, ±{tolerance*100:.1f}%)')
         plt.legend(title='mB, mG, md (GeV)')
-        # plt.show()
+
     else:
-        # Original behavior: plot all points with colors
+        # Plot all points, color-coded by proximity to observed yield
         colors = []
         for y in df['Y_final']:
             if abs(y - Y_observed) <= tolerance * Y_observed:
@@ -455,12 +589,10 @@ def plot_yield_comparison(filename, yield_color, tolerance=1e-3, only_close=Fals
             else:
                 colors.append('blue')   # too high
 
-        plt.figure(figsize=(8, 6))
         plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
         plt.xlabel('TR')
         plt.ylabel('BxB')
         plt.title('Final Yield')
-        # plt.show()
 
 
 
