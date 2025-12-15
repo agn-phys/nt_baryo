@@ -332,7 +332,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
     phi_final = sol.y[0, -1]
     decay_ratio = phi_final / phi0
 
-    if decay_ratio > phi0*1e-2:
+    if decay_ratio > 1e-2:
         print(f"Warning: inflaton has not fully decayed by t = {tf:.2e}.")
     
     return sol
@@ -473,7 +473,7 @@ def _solve_single_point(args):
         print(f"Error at TR={TR}, BxB={BxB}: {e}")
         return {'TR': TR, 'BxB': BxB, 'Y_final': np.nan}
 
-def parameter_scan(TR_vals, BxB_vals, params, filename, parallelize=False):
+def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallelize=False):
     """
     Run parameter scan over TR and BxB values, solving ODE for each combination.
     
@@ -485,8 +485,10 @@ def parameter_scan(TR_vals, BxB_vals, params, filename, parallelize=False):
         Baryon asymmetry values to scan
     params : dict
         Physics parameters (tf, lpB, lpG, mG, mB, md, etc.)
+    folder_out : str
+        Output folder
     filename : str
-        Output filename (without "parameter_scans/" prefix or ".csv" suffix)
+        Output filename
     parallelize : bool, default=False
         If True, use ProcessPoolExecutor to solve multiple ODE systems simultaneously
         on different CPU cores (~4× speedup with 4 cores). If False, use sequential
@@ -541,29 +543,31 @@ def parameter_scan(TR_vals, BxB_vals, params, filename, parallelize=False):
                     print(f"  Completed {i+1}/{len(tasks)} tasks")
 
     # Save to CSV
-    csv_filename = f"parameter_scans/yield_{filename}.csv"
+    csv_filename = f"{folder_out}/yield_{filename_out}.csv"
     df = pd.DataFrame(results)
     df.to_csv(csv_filename, index=False)
 
     return csv_filename
 
 
-def plot_yield_comparison(filename, yield_color, tolerance=1e-3, only_close=False):
+def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, only_close=False):
     """
     Plot yield comparison.
     
     Parameters
     ----------
-    filename : str
-        CSV file with TR, BxB, Y_final columns
+    folder_in : str
+        Input folder (Same as output folder of parameter_scan)
+    filename_in : str
+        CSV file with TR, BxB, Y_final columns (output of parameter_scan)
     tolerance : float
         Fractional tolerance around Y_observed (default 1e-3)
     only_close : bool
         If True, only plot points close to Y_observed (black); default False plots all.
     """
     
-    params = load_parameters(f"{filename}.json")
-    yield_path = f"parameter_scans/yield_{filename}.csv"
+    params = load_parameters(f"{filename_in}.json")
+    yield_path = f"{folder_in}/yield_{filename_in}.csv"
     df = pd.read_csv(yield_path)
 
     if only_close:
