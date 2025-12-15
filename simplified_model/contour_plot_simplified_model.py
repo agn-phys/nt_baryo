@@ -3,14 +3,14 @@ import matplotlib.pyplot as plt
 
 from simplified_model import load_parameters, parameter_scan, plot_yield_comparison
 
-chosen_benchmark = 'benchmark_obs_yield_mB5000_mG1000_m020000'
+chosen_benchmark = 'benchmark_obs_yield_mB2000_mG1000_m010000'
 
 """Generate parameter scan data for yield plots."""
 params = load_parameters(f"{chosen_benchmark}.json")
 print("Imported params:", params)
 # Parameter range
-TR_vals = np.linspace(1, 30, num = 10)
-BxB_vals = np.linspace(1e-1, 1, num = 10)
+TR_vals = np.linspace(1, 30)
+BxB_vals = np.linspace(1e-1, 1)
 
 
 run_parameter_scan = False
@@ -32,6 +32,6 @@ if show_plots:
     cmap = plt.cm.plasma #gist_ncar
     colors = cmap(np.linspace(0, 1, 7))
     tolerance = 0.85
-    plot_yield_comparison(chosen_benchmark, 'red', tolerance=tolerance, only_close=True)
+    plot_yield_comparison(chosen_benchmark, 'red', tolerance=tolerance, only_close=False)
 
     plt.show()
