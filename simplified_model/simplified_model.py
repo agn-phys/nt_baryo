@@ -332,8 +332,8 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
     phi_final = sol.y[0, -1]
     decay_ratio = phi_final / phi0
 
-    if decay_ratio > 1e-2:
-        print(f"Warning: inflaton has not fully decayed by t = {tf:.2e}.")
+    if decay_ratio > 1e-2: # TODO: parameterize warning threshold
+        print(f"Warning: with parameters TR = {TR:.1e} BxB = {BxB:.1e} inflaton has not fully decayed by t = {tf:.2e}.")
     
     return sol
 
@@ -348,12 +348,12 @@ def load_parameters(filename):
 ##############################################################################
 ##############################################################################
 
-def components_plot(params, use_jacobian=False):
+def components_plot(params):
     """
     Plot the evolution of the components of the Boltzmann equations
     """
     
-    soln = boltzmann(**params, use_jacobian=use_jacobian)
+    soln = boltzmann(**params)
     tf = params['tf']
     
     # Components
@@ -363,10 +363,12 @@ def components_plot(params, use_jacobian=False):
     plt.loglog(soln.t, soln.y[3], label='T')
     plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
     
+    plt.title(fr"$m_B=${params['mB']:.2e}, $m_G=${params['mG']:.2e}," 
+              fr"$m_0=${params['md']}, $T_R$={params['TR']}  (GeV), $BxB$={params['BxB']}")
+    
     plt.legend()
     plt.ylim(1e-5,1e30)
     plt.xlim(1, tf)
-    plt.show()  
 
 def equilibrium_abundances_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     """
