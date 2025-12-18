@@ -14,7 +14,7 @@ benchmarks_list =['benchmark_obs_yield_mB200_mG80_m01000', # Doesn't run to comp
                     'benchmark_obs_yield_mB1000_mG500_m010000', # Okay
                     'benchmark_obs_yield_mB1000_mG500_m020000', # Okay
                     'benchmark_obs_yield_mB2000_mG1000_m010000', # Okay
-                    'benchmark_obs_yield_mB5000_mG1000_m020000']
+                    'benchmark_obs_yield_mB5000_mG1000_m020000'] # Okay
 
 chosen_benchmark = benchmarks_list[9]
 
@@ -25,8 +25,8 @@ local_params.update({'tf': 10**18}) # Set final time to a large value to ensure 
 print("Used params:", local_params)
 
 # Parameter range
-TR_vals = np.linspace(1, 30, num=2)
-BxB_vals = np.linspace(1e-1, 1, num=2)
+TR_vals = np.linspace(1, 30, num=10)
+BxB_vals = np.linspace(1e-1, 1, num=10)
 
 run_parameter_scan = False
 show_plots = False
