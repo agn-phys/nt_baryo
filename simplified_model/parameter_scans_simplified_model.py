@@ -16,24 +16,24 @@ benchmarks_list =['benchmark_obs_yield_mB200_mG80_m01000', # Doesn't run to comp
                     'benchmark_obs_yield_mB2000_mG1000_m010000', # Okay
                     'benchmark_obs_yield_mB5000_mG1000_m020000'] # Okay
 
-chosen_benchmark = benchmarks_list[9]
+chosen_benchmark = benchmarks_list[0]
 
 """Generate parameter scan data for yield plots."""
 params = load_parameters(f"{chosen_benchmark}.json")
 local_params = params.copy()
-local_params.update({'tf': 10**18}) # Set final time to a large value to ensure convergence
+local_params.update({'tf': 10**15}) # Set final time to a large value to ensure convergence
 print("Used params:", local_params)
 
 # Parameter range
-TR_vals = np.linspace(1, 30, num=10)
-BxB_vals = np.linspace(1e-1, 1, num=10)
+TR_vals = np.linspace(8, 30, num=1)
+BxB_vals = np.linspace(1e-1, 1, num=1)
 
-run_parameter_scan = False
-show_plots = False
+run_parameter_scan = True
+show_plots = True
 show_plots_close = False
-evolution_plots = True
+evolution_plots = False
 
-folder_out = "parameter_scans"
+folder_out = "parameter_scans_small"
 filename_out = chosen_benchmark
 
 # Set use_parallel=True to run on multiple cores (~4x faster)
@@ -89,7 +89,7 @@ if evolution_plots:
         local_params_copy = local_params.copy()
         local_params_copy.update({'TR': TR, 'BxB': BxB})
         components_plot(local_params_copy)
-        plt.savefig(f"{folder_name}/plot_TR{TR:.0f}_BxB{BxB:.1f}.png")
+        plt.savefig(f"{folder_name}/plot_TR{TR:.1f}_BxB{BxB:.1f}.png")
         plt.close()
     
     tasks = [(i, j, TR, BxB, local_params, folder_name) 

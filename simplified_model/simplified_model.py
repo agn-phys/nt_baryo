@@ -4,11 +4,8 @@ import numpy as np
 import pandas as pd
 import sympy as sym
 import matplotlib.pyplot as plt
-# import matplotlib.patches as mpatches
-# import scipy.integrate as integrate
-# import matplotlib.cm as cm
-# import scipy.special as sp
 import functools
+import warnings
 
 from scipy.special import kn
 from scipy.integrate import solve_ivp
@@ -224,13 +221,13 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         phi, xB, xG, T, DeltaBL = y
         
         # Precompute frequently-used expressions to avoid redundant work
-        T_Tscal = T * Tscal
-        logT = np.log(T_Tscal)
-        gR_log = gR(logT)
-        gS_log = gS(logT)
-        dgR_val = dgR(logT)  
+        T_Tscal = T * Tscal # Rescale temperature
+        logT = np.log(T_Tscal) # log(T) for gR, gS functions
+        gR_log = gR(logT) # Effective relativistic degrees of freedom
+        gS_log = gS(logT) # Effective entropic degrees of freedom
+        dgR_val = dgR(logT)   # Derivative of gR w.r.t log(T)
 
-        ai_TT = aI(TT)
+        ai_TT = aI(TT) # Scale factor at temperature TT
         A_aiT_cubed = (A * ai_TT) ** 3
         sqrt_A_aiT_cubed = np.sqrt(A * ai_TT ** 3)
         sqrt_A_inv5_aiT_inv3 = np.sqrt(A ** -5 * ai_TT ** -3)
@@ -252,6 +249,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         x_arg_G = mG / T_Tscal
         sqrt_lp_prod = np.sqrt(lpB * lpG)
 
+        # Cross-sections and rates
         sigSM_B = sigSM(mB, md, lpB, x_arg_B)
         sigrq_B = sigrq(mB, md, lpB, x_arg_B)
         sigq_B = sigq(mB, md, sqrt_lp_prod, x_arg_B)
@@ -263,9 +261,11 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         sigrq_G = sigrq(mG, md, lpG, x_arg_G)
         Gammar_G = Gammar(mG, md, lpG, x_arg_G)
 
+        # Equilibrium ratio
         radeq_val = radeq(x_arg_B, x_arg_G)
 
         # Boltzmann equations
+        #######################
         phidot = -GammaPhi(TR) * phi * sqrt_A_aiT_cubed / Hcal
 
         xBdot = (
@@ -333,7 +333,10 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
     decay_ratio = phi_final / phi0
 
     if decay_ratio > 1e-2: # TODO: parameterize warning threshold
-        print(f"Warning: with parameters TR = {TR:.1e} BxB = {BxB:.1e} inflaton has not fully decayed by t = {tf:.2e}.")
+        warnings.warn(
+            f"Inflaton has not fully decayed by t = {tf:.2e} (TR={TR:.1e}, BxB={BxB:.1e}).",
+            RuntimeWarning,
+        )
     
     return sol
 
@@ -472,7 +475,7 @@ def _solve_single_point(args):
         y_final = YBL(y_func, np.log10(tf))
         return {'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)}
     except Exception as e:
-        print(f"Error at TR={TR}, BxB={BxB}: {e}")
+        warnings.warn(f"Error at TR={TR}, BxB={BxB}: {e}")
         return {'TR': TR, 'BxB': BxB, 'Y_final': np.nan}
 
 def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallelize=False):
