@@ -1,0 +1,15 @@
+  message: Required step size is less than spacing between numbers.
+  success: False
+   status: -1
+        t: [ 1.000e+00  1.000e+00 ...  3.626e+03  3.626e+03]
+        y: [[ 6.100e+06  6.100e+06 ...  6.100e+06  6.100e+06]
+            [ 0.000e+00  9.960e-04 ...  6.656e+06  6.656e+06]
+            ...
+            [ 1.000e+00  1.000e+00 ...  1.113e-01  1.113e-01]
+            [ 0.000e+00  9.280e-10 ...  3.861e-04  3.862e-04]]
+      sol: <function boltzmann.<locals>.<lambda> at 0x79dd5c34fe20>
+ t_events: None
+ y_events: None
+     nfev: 37299
+     njev: 920
+      nlu: 10364

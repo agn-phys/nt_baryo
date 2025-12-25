@@ -10,7 +10,6 @@ import warnings
 from scipy.special import kn
 from scipy.integrate import solve_ivp
 from scipy.interpolate import griddata
-from sympy.abc import x
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import decimal
@@ -195,7 +194,7 @@ def Lambda(T):
     return T
 
 
-def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
+def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
     """
     Solve the baryo/leptogenesis Boltzmann equations.
     
@@ -221,13 +220,13 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         phi, xB, xG, T, DeltaBL = y
         
         # Precompute frequently-used expressions to avoid redundant work
-        T_Tscal = T * Tscal # Rescale temperature
-        logT = np.log(T_Tscal) # log(T) for gR, gS functions
-        gR_log = gR(logT) # Effective relativistic degrees of freedom
-        gS_log = gS(logT) # Effective entropic degrees of freedom
-        dgR_val = dgR(logT)   # Derivative of gR w.r.t log(T)
+        T_Tscal = T * Tscal
+        logT = np.log(T_Tscal)
+        gR_log = gR(logT)
+        gS_log = gS(logT)
+        dgR_val = dgR(logT)  
 
-        ai_TT = aI(TT) # Scale factor at temperature TT
+        ai_TT = aI(TT)
         A_aiT_cubed = (A * ai_TT) ** 3
         sqrt_A_aiT_cubed = np.sqrt(A * ai_TT ** 3)
         sqrt_A_inv5_aiT_inv3 = np.sqrt(A ** -5 * ai_TT ** -3)
@@ -249,7 +248,6 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         x_arg_G = mG / T_Tscal
         sqrt_lp_prod = np.sqrt(lpB * lpG)
 
-        # Cross-sections and rates
         sigSM_B = sigSM(mB, md, lpB, x_arg_B)
         sigrq_B = sigrq(mB, md, lpB, x_arg_B)
         sigq_B = sigq(mB, md, sqrt_lp_prod, x_arg_B)
@@ -261,11 +259,9 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         sigrq_G = sigrq(mG, md, lpG, x_arg_G)
         Gammar_G = Gammar(mG, md, lpG, x_arg_G)
 
-        # Equilibrium ratio
         radeq_val = radeq(x_arg_B, x_arg_G)
 
         # Boltzmann equations
-        #######################
         phidot = -GammaPhi(TR) * phi * sqrt_A_aiT_cubed / Hcal
 
         xBdot = (
@@ -303,8 +299,12 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         ) / Hcal
         
         system = np.array([phidot, xBdot, xGdot, Tdot, DeltaBLdot])
-        # zero out derivatives if phi<0
-        system = np.where(phi>0, system, 0)
+        # smooth cutoff for phi to avoid derivative discontinuity at phi=0
+        # use a tanh-based smooth step: factor ~1 for phi>>0 and ~0 for phi<<0
+        # scale is chosen relative to initial phi0 to be very sharp but smooth
+        phi_scale = max(1e-12, 1e-6 * (phi0 if 'phi0' in locals() else 1.0))
+        phi_factor = 0.5 * (1.0 + np.tanh(phi / phi_scale))
+        system = system * phi_factor
     
         return system
     
@@ -320,13 +320,164 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR):
         0                                       # DeltaBL
         )
     
-    sol = solve_ivp(
-        deriv, 
-        (t0, tf), 
-        y0, 
-        method='Radau',  # More robust for stiff systems; LSODA fails on convergence
-        dense_output=True
-        )
+    # Integrate using logarithmic time variable x = ln(t).
+    # If deriv(A, y) returns dy/dA, then dy/dx = dy/dA * dA/dx = deriv(A,y) * A,
+    # with A = exp(x). This wrapper converts x->A and rescales the derivative.
+    def deriv_log(x, y):
+        A = np.exp(x)
+        return deriv(A, y) * A
+
+    x0 = np.log(t0)
+    xf = np.log(tf)
+
+    # prepare log-spaced evaluation points in x (ln t) if requested
+    t_eval_x = None
+    if n_eval and int(n_eval) > 0:
+        t_eval_x = np.linspace(x0, xf, int(n_eval))
+
+    # Try a sequence of solver attempts with increasing robustness
+    def try_solve(method='Radau', rtol=None, atol=None, t_eval_x=None):
+        kwargs = dict(fun=deriv_log, t_span=(x0, xf), y0=y0, method=method)
+        if t_eval_x is not None:
+            kwargs['t_eval'] = t_eval_x
+        if rtol is not None:
+            kwargs['rtol'] = rtol
+        if atol is not None:
+            kwargs['atol'] = atol
+        kwargs['dense_output'] = True
+        return solve_ivp(**kwargs)
+
+    attempts = [
+        ('Radau', None, None),
+        ('Radau', 1e-2, 1e-8),
+        ('Radau', 1e-1, 1e-6),
+        ('Radau', 1e-3, 1e-8),
+        ('Radau', 1e-3, 1e-8),
+    ]
+
+    orig_sol = None
+    last_exc = None
+    for method, rtol_try, atol_try in attempts:
+        try:
+            orig_sol = try_solve(method=method, rtol=rtol_try, atol=atol_try, t_eval_x=t_eval_x)
+            if orig_sol.success:
+                break
+            else:
+                last_exc = RuntimeError(f"Solver {method} failed: {orig_sol.message}")
+        except Exception as e:
+            last_exc = e
+            # Continue to next attempt
+    # If all attempts failed or solver not successful, try chunked integration
+    if orig_sol is None or not getattr(orig_sol, 'success', False):
+        warnings.warn("Initial solver attempts failed; trying chunked integration.")
+        # Split x-range into chunks small enough to avoid tiny step requests
+        chunk_size_max = 5.0
+        n_chunks = max(1, int(np.ceil((xf - x0) / chunk_size_max)))
+        x_edges = np.linspace(x0, xf, n_chunks + 1)
+
+        ts_all = []
+        ys_all = []
+        y_curr = y0
+        success_all = True
+        for i in range(n_chunks):
+            xa, xb = x_edges[i], x_edges[i + 1]
+            # allocate t_eval for this chunk proportional to n_eval
+            if n_eval and int(n_eval) > 0:
+                n_chunk_eval = max(2, int(np.ceil(n_eval / n_chunks)))
+                t_eval_chunk = np.linspace(xa, xb, n_chunk_eval)
+            else:
+                t_eval_chunk = None
+
+            chunk_sol = None
+            # try methods for each chunk as well
+            for method, rtol_try, atol_try in attempts:
+                try:
+                    kwargs = dict(fun=deriv_log, t_span=(xa, xb), y0=y_curr, method=method, dense_output=True)
+                    if t_eval_chunk is not None:
+                        kwargs['t_eval'] = t_eval_chunk
+                    if rtol_try is not None:
+                        kwargs['rtol'] = rtol_try
+                    if atol_try is not None:
+                        kwargs['atol'] = atol_try
+                    chunk_sol = solve_ivp(**kwargs)
+                    if chunk_sol.success:
+                        break
+                except Exception:
+                    chunk_sol = None
+                    continue
+
+            if chunk_sol is None or not getattr(chunk_sol, 'success', False):
+                warnings.warn(f"Chunk {i+1}/{n_chunks} failed; aborting chunked integration.")
+                success_all = False
+                break
+
+            # accumulate results: convert x->t immediately
+            if hasattr(chunk_sol, 't') and chunk_sol.t is not None:
+                t_chunk = np.exp(chunk_sol.t)
+                ts_all.append(t_chunk)
+                ys_all.append(chunk_sol.y)
+            else:
+                # dense output only: evaluate at t_eval_chunk if provided
+                if t_eval_chunk is not None:
+                    t_chunk = np.exp(t_eval_chunk)
+                    y_chunk = chunk_sol.sol(t_eval_chunk)
+                    ts_all.append(t_chunk)
+                    ys_all.append(y_chunk)
+                else:
+                    warnings.warn("Chunk solver returned no time points; aborting.")
+                    success_all = False
+                    break
+
+            # prepare initial condition for next chunk
+            y_curr = chunk_sol.y[:, -1]
+
+        if success_all and len(ts_all) > 0:
+            # concatenate, avoiding duplicate boundaries
+            t_cat = np.concatenate([ts_all[0]] + [t[1:] for t in ts_all[1:]])
+            y_cat = np.concatenate([ys_all[0]] + [y[:, 1:] for y in ys_all[1:]], axis=1)
+            class SimpleSol:
+                pass
+            orig_sol = SimpleSol()
+            orig_sol.t = t_cat
+            orig_sol.y = y_cat
+            # create a dense-like callable that evaluates via interpolation in log-space
+            def dense_call(T):
+                # convert T to log space and call chunked dense outputs via interpolation
+                xq = np.log(T)
+                # linear interpolation on t_cat (physical time)
+                from scipy.interpolate import interp1d
+                f = interp1d(t_cat, y_cat, kind='linear', axis=1, bounds_error=False, fill_value=np.nan)
+                return f(T)
+            orig_sol.sol = dense_call
+        else:
+            # if all fallback failed, raise last exception
+            raise last_exc
+
+    # Map solver outputs back to physical time t = exp(x) so callers remain compatible.
+    # If orig_sol.t already in physical time (chunked flow) don't exp again
+    if np.all(orig_sol.t > 0) and np.max(orig_sol.t) > 1e-12 and np.min(orig_sol.t) > 0:
+        # Heuristic: if times look like physical times (not in log-space), assume chunked path
+        # Otherwise, convert from log-space
+        if np.mean(orig_sol.t) < 1000 and np.mean(np.log(orig_sol.t)) > 0:
+            # likely already physical; do nothing
+            pass
+        else:
+            try:
+                # try detecting if values are in log-space (monotonic small values)
+                # if any value > 1000 assume it's already physical
+                orig_sol.t = np.array(orig_sol.t)
+                if np.max(orig_sol.t) < 1000:
+                    # treat as log-space
+                    orig_sol.t = np.exp(orig_sol.t)
+            except Exception:
+                orig_sol.t = np.exp(orig_sol.t)
+    else:
+        orig_sol.t = np.exp(orig_sol.t)
+
+    _orig_dense = orig_sol.sol
+    orig_sol.sol = lambda T, _d=_orig_dense: _d(np.log(T))
+
+    sol = orig_sol
     
     # --- Check phi decay at final time ---
     phi_final = sol.y[0, -1]
@@ -409,7 +560,7 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     """
     
     
-    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
+    soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=10**4)
     y_func = soln.sol
     
     # Hubble parameter
@@ -439,11 +590,22 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
 
 
 def YBL(y_func, x):
-    
-    return np.abs(y_func(10**x)[4]
-                  /(1/45*(10**x)**3*aI(TT)**3*2*np.pi**2
-                    *gS(np.log(y_func(10**x)[3]*Tscal))*(y_func(10**x)[3]*Tscal)**3))
+    # Compute B-L yield safely: guard against non-finite or non-positive
+    # temperatures which would make np.log(...) invalid and raise
+    # RuntimeWarning: invalid value encountered in log.
+    y = y_func(10 ** x)
+    # y[3] is the dimensionless/comoving temperature; scale to physical T
+    Tval = y[3] * Tscal
 
+    if not np.isfinite(Tval) or Tval <= 0:
+        return np.nan
+
+    denom = (
+        (1 / 45) * (10 ** x) ** 3 * aI(TT) ** 3 * 2 * np.pi ** 2
+        * gS(np.log(Tval)) * (Tval) ** 3
+    )
+
+    return np.abs(y[4] / denom)
 
 # Functions for contour plot
 ##############################################################################
@@ -536,7 +698,7 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
         import multiprocessing
         n_workers = min(4, multiprocessing.cpu_count())
         
-        print(f"Running parameter scan in parallel with {n_workers} workers ({len(tasks)} tasks)...")
+        print(f"Running parameter scan in parallel with {n_workers} workers ({len(tasks)} task(s))...")
         
         with ProcessPoolExecutor(max_workers=n_workers) as executor:
             futures = {executor.submit(_solve_single_point, task): task for task in tasks}
@@ -605,314 +767,4 @@ def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, o
 
 
 
-################################################################################
-################################################################################
 
-# From here: code needs to be updated
-
-# m_x vs Y plot
-################################################################################
-################################################################################
-
-# soln = boltzmann(**params)
-# y_func = soln.sol
-
-# def mX(y_func, x):
-#     """
-#     Define the evolution variable
-#     """
-#     mB = params['mB']
-
-#     return mB/(y_func(10**x)[3]*Tscal)
-
-# # # Running over TR
-# # ##################
-# x_values = np.linspace(1, np.log10(tf), num=10000)
-
-# for x in x_values:
-#     T_val = y_func(10**x)[3] * Tscal
-#     if T_val <= 0 or np.isnan(T_val):
-#         print(f"Invalid T at x={x}: T={T_val}")
-
-# # TR_values = np.array([1/20*mB, 10, 1, 1e-1, 1e-2]) # np.array([10, 5, 1, 0.1, 0.01]) 
-# # tf_values = np.array([4*10**15, 5*10**15, 5*10**16, 10**18, 1.9999*10**19]) 
-
-# #heavy masses benchmark
-# # TR_values = np.array([1/10*mB, 500, 100, 10, 1, 1e-1])
-# # tf_values = np.array([2*10**12, 5*10**12, 5*10**12, 5*10**15, 5*10**16, 3*10**18])
-
-# TR_values = np.array([20, 5, 1, 0.1, 0.01]) 
-# tf_values = np.array([10**15, 10**15, 10**15, 10**15, 10**15])
-
-# # Evolution plots for all components -> to check that Y_{B-L} reaches plateau
-# # for TR, tf in zip(TR_values, tf_values):
-# #     soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-# #     y_func = soln.sol  
-# #     # Components
-# #     plt.loglog(soln.t, soln.y[0], label='Phi')
-# #     plt.loglog(soln.t, soln.y[1], label='XB')
-# #     plt.loglog(soln.t, soln.y[2], label='XG')
-# #     plt.loglog(soln.t, soln.y[3], label='T')
-# #     plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
-# #     # Plots
-# #     plt.ylim(1e-5,1e30)
-# #     plt.xlim(1, tf)
-# #     plt.legend()
-# #     plt.text(0.5, 1.02, fr"$T_R$={TR}", ha="center", va="bottom", transform=plt.gca().transAxes)
-# #     plt.show()
-
-# cmap = plt.cm.plasma #gist_ncar
-# colors = cmap(np.linspace(0, 0.9, len(TR_values)))  # one color per TR
-
-# # Run over reheating temperatures
-# # For different reheating temperatures, different values of tf are required
-# # for the code to run without errors and reach plateau; extrapolate then
-# # the plataeu value to mx_extension for better graphical display
-# for (TR, tf), color in zip(zip(TR_values, tf_values), colors):
-#     soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-#     y_func = soln.sol
-    
-#     x_values = np.linspace(1, np.log10(tf), 1000)
-#     mx_values = np.array([mX(y_func, x) for x in x_values])
-#     y_values = np.array([YBL(y_func, x) for x in x_values])
-    
-#     mx_extension = 5*10**6
-#     mx_plateau = np.linspace(mx_values[-1], mx_extension, 1000)
-#     y_plateau = np.full_like(mx_plateau, y_values[-1]) 
-
-#     mx_extended = np.concatenate((mx_values, mx_plateau))
-#     y_extended = np.concatenate((y_values, y_plateau))
-
-#     plt.loglog(mx_extended, y_extended, label=TR, color=color)
-#     # plt.loglog(mx_values, y_values, label=TR, color=color)
-
-# plt.legend(title=r"$T_R$ (GeV)")
-# plt.xlabel(r"$x=M_{X_2}/T$", fontsize=20)
-# plt.ylabel(r"$\vert Y_{B-L}\vert$", fontsize=20)
-# plt.xticks(fontsize=12)
-# plt.yticks(fontsize=12, rotation=45)
-# plt.xlim(0.5, mx_extension)
-# plt.ylim(1e-19, 1e-8) 
-# plt.gcf().set_size_inches(6, 6)  # width, height
-# mphi_mant, mphi_exp = f"{mPhi:.1e}".split("e")
-# md_mant, md_exp = f"{md:.1e}".split("e")
-# mB_mant, mB_exp = f"{mB:.1e}".split("e")
-# mG_mant, mG_exp = f"{mG:.1e}".split("e")
-# plot_title = (
-#     fr"$\lambda$={l}, $M_\phi={mphi_mant}\times10^{{{int(mphi_exp)}}}$ GeV, "
-#     fr"$M_{{X_2}}={mB_mant}\times10^{{{int(mB_exp)}}}$ GeV," \
-#             "\n"  # <-- line break here
-#     fr"$M_{{X_1}}={mG_mant}\times10^{{{int(mG_exp)}}}$ GeV, $B_{{X_2}}$={BxB}, " \
-#     fr"$m_0={md_mant}\times10^{{{int(md_exp)}}}$ GeV"
-# )
-# plt.text(0.5, 1.02, plot_title, ha="center", va="bottom", transform=plt.gca().transAxes,
-#          fontsize=15)
-
-# # Draw a horizontal line for the observed Y_{B-L} value
-# plt.hlines(8.6*10**-10, 2e-2, mx_extension, color="gray")
-
-# # Create a folder for the md value
-# # Export plots as pdf files, names for lambda values
-# dir_name = os.path.join("benchmarks_out", f"md_{md:.0e}")
-# os.makedirs(dir_name, exist_ok=True)
-# full_path = os.path.join(dir_name, f"lambda_{l:.0e}.pdf")
-
-# plt.tight_layout()
-# # plt.savefig(full_path, format="pdf", bbox_inches="tight")
-
-# plt.show()
-
-
-################################################################################
-################################################################################
-
-# # Running over BxB
-# ##################
-
-# mPhi = 1e6
-# mB = 30e4
-# mG = 1e2
-# TR = 10
-# BxB = 100
-# md = 3e5 #m_0
-# l = 0.5
-# lpB = l
-# lpG = l
-
-# BxB_values = np.array([1, 0.1, 0.01, 1e-4, 1e-6])
-# tf_values = np.array([10**14, 10**14, 10**14, 10**14, 10**14])
-
-# # # Evolution plots for all components -> to check that Y_{B-L} reaches plateau
-# # for BxB, tf in zip(BxB_values, tf_values):
-# #     soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-# #     y_func = soln.sol  
-# #     # Components
-# #     plt.loglog(soln.t, soln.y[0], label='Phi')
-# #     plt.loglog(soln.t, soln.y[1], label='XB')
-# #     plt.loglog(soln.t, soln.y[2], label='XG')
-# #     plt.loglog(soln.t, soln.y[3], label='T')
-# #     plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
-# #     # Plots
-# #     plt.ylim(1e-5,1e30)
-# #     plt.xlim(1, tf)
-# #     plt.legend()
-# #     plt.text(0.5, 1.02, fr"$B_{X_2}$={BxB}", ha="center", va="bottom", transform=plt.gca().transAxes)
-# #     plt.show()
-
-# colors_BxB = cmap(np.linspace(0, 0.9, len(BxB_values)))  # one color per BxB
-
-# # Run over BxB values
-# for (BxB, tf), color in zip(zip(BxB_values, tf_values), colors_BxB):
-#     soln = boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR)
-#     y_func = soln.sol
-    
-#     x_values = np.linspace(1, np.log10(tf), 1000)
-#     mx_values = np.array([mX(y_func, x) for x in x_values])
-#     y_values = np.array([YBL(y_func, x) for x in x_values])
-    
-#     mx_extension = 1e5
-#     mx_plateau = np.linspace(mx_values[-1], mx_extension, 1000)
-#     y_plateau = np.full_like(mx_plateau, y_values[-1]) 
-
-#     mx_extended = np.concatenate((mx_values, mx_plateau))
-#     y_extended = np.concatenate((y_values, y_plateau))
-
-#     plt.loglog(mx_extended, y_extended, label=BxB, color=color)
-#     # plt.loglog(mx_values, y_values, label=BxB, color=color)
-
-# plt.legend(title=r"$B_{X_2}$ (GeV)")
-# plt.xlabel(r"$x=M_{X_2}/T$", fontsize=20)
-# plt.ylabel(r"$\vert Y_{B-L}\vert$", fontsize=20)
-# plt.xticks(fontsize=12)
-# plt.yticks(fontsize=12, rotation=45)
-# plt.xlim(1e-1, mx_extension)
-# plt.ylim(1e-21, 1e-5) 
-# plt.gcf().set_size_inches(6, 6)  # width, height
-# mphi_mant, mphi_exp = f"{mPhi:.1e}".split("e")
-# md_mant, md_exp = f"{md:.1e}".split("e")
-# mB_mant, mB_exp = f"{mB:.1e}".split("e")
-# mG_mant, mG_exp = f"{mG:.1e}".split("e")
-# plot_title = (
-#     fr"$\lambda$={l}, $M_\phi={mphi_mant}\times10^{{{int(mphi_exp)}}}$ GeV, "
-#     fr"$M_{{X_2}}={mB_mant}\times10^{{{int(mB_exp)}}}$ GeV," \
-#             "\n"  # <-- line break here
-#     fr"$M_{{X_1}}={mG_mant}\times10^{{{int(mG_exp)}}}$ GeV, $T_{{R}}$={TR}, " \
-#     fr"$m_0={md_mant}\times10^{{{int(md_exp)}}}$ GeV"
-# )
-# plt.text(0.5, 1.02, plot_title, ha="center", va="bottom", transform=plt.gca().transAxes,
-#          fontsize=15)
-
-# # Draw a horizontal line for the observed Y_{B-L} value
-# # ax=plt.subplot(111)
-# # ax.axhspan(8.59*10**-10, 8.61*10**-11, facecolor="tab:gray")
-# plt.hlines(8.6*10**-10, 1e-1, mx_extension, color="gray")
-# # plt.hlines(8.6*10**-10, 2e-2, mx_values, color="gray")
-
-# # Create a folder for the m_phi value
-# # Export plots as pdf files, names for TR values
-# parent_dir = "Documents/nonth_baryo/benchmarks_out"
-# dir_name = os.path.join(parent_dir, f"mPhi_{mPhi:.0e}")
-# # os.makedirs(dir_name, exist_ok=True)
-# full_path = os.path.join(dir_name, f"TR_{TR:.0e}.pdf")
-
-# plt.tight_layout()
-# # plt.savefig(full_path, format="pdf", bbox_inches="tight")
-
-# plt.show()
-
-################################################################################
-################################################################################
-
-# # Running over lambda
-# ##################
-# mPhi = 3e5
-# mB = 1e3
-# mG = 4e2
-# TR = 10
-# BxB = 1
-# md = 3e5 #m_0
-# l = 0.1
-# lpB = l
-# lpG = l
-
-# lambda_values = np.array([1, 0.5, 0.1, 0.05, 0.01, 0.005])
-# tf_values = np.array([10**15, 10**15, 2*10**15, 5*10**14, 10**15, 3*10**15])
-# # tf_values = np.array([4*10**16, 4*10**16, 4*10**16, 4*10**16, 4*10**16, 4*10**16])
-
-# # # Evolution plots for all components -> to check that Y_{B-L} reaches plateau
-# # for l, tf in zip(lambda_values, tf_values):
-# #     soln = boltzmann(tf, l, l, mG, mB, md, BxB, TR)
-# #     y_func = soln.sol  
-# #     # Components
-# #     plt.loglog(soln.t, soln.y[0], label='Phi')
-# #     plt.loglog(soln.t, soln.y[1], label='XB')
-# #     plt.loglog(soln.t, soln.y[2], label='XG')
-# #     plt.loglog(soln.t, soln.y[3], label='T')
-# #     plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
-# #     # Plots
-# #     plt.ylim(1e-5,1e30)
-# #     plt.xlim(1, tf)
-# #     plt.legend()
-# #     plt.text(0.5, 1.02, fr"$\lambda$={l}", ha="center", va="bottom", transform=plt.gca().transAxes)
-# #     plt.show()
-
-# colors_lambda = cmap(np.linspace(0, 0.9, len(lambda_values)))  # one color per lambda
-
-# # Run over lambda values
-# for (l, tf), color in zip(zip(lambda_values, tf_values), colors_lambda):
-#     soln = boltzmann(tf, l, l, mG, mB, md, BxB, TR)
-#     y_func = soln.sol
-    
-#     x_values = np.linspace(1, np.log10(tf), 1000)
-#     mx_values = np.array([mX(y_func, x) for x in x_values])
-#     y_values = np.array([YBL(y_func, x) for x in x_values])
-    
-#     mx_extension = 1e5
-#     mx_plateau = np.linspace(mx_values[-1], mx_extension, 1000)
-#     y_plateau = np.full_like(mx_plateau, y_values[-1]) 
-
-#     mx_extended = np.concatenate((mx_values, mx_plateau))
-#     y_extended = np.concatenate((y_values, y_plateau))
-
-#     plt.loglog(mx_extended, y_extended, label=l, color=color)
-    
-# plt.legend(title=r"$\lambda$ (GeV)")
-# plt.xlabel(r"$x=M_{X_2}/T$", fontsize=20)
-# plt.ylabel(r"$\vert Y_{B-L}\vert$", fontsize=20)
-# plt.xticks(fontsize=12)
-# plt.yticks(fontsize=12, rotation=45)
-# plt.xlim(1e-1, mx_extension)
-# plt.ylim(1e-21, 1e-5) 
-# plt.gcf().set_size_inches(6, 6)  # width, height
-# mphi_mant, mphi_exp = f"{mPhi:.1e}".split("e")
-# md_mant, md_exp = f"{md:.1e}".split("e")
-# mB_mant, mB_exp = f"{mB:.1e}".split("e")
-# mG_mant, mG_exp = f"{mG:.1e}".split("e")
-# plot_title = (
-#     fr"$M_\phi={mphi_mant}\times10^{{{int(mphi_exp)}}}$ GeV, "
-#     fr"$M_{{X_2}}={mB_mant}\times10^{{{int(mB_exp)}}}$ GeV, " 
-#             "\n"  # <-- line break here
-#     fr"$M_{{X_1}}={mG_mant}\times10^{{{int(mG_exp)}}}$ GeV, $T_{{R}}$={TR} GeV, " 
-#             "\n"  # <-- line break here
-#     fr"$B_{{X_2}}$={BxB} GeV, $m_0={md_mant}\times10^{{{int(md_exp)}}}$ GeV"
-# )
-# plt.text(0.5, 1.02, plot_title, ha="center", va="bottom", transform=plt.gca().transAxes,
-#          fontsize=15)
-
-# # Draw a horizontal line for the observed Y_{B-L} value
-# # ax=plt.subplot(111)
-# # ax.axhspan(8.59*10**-10, 8.61*10**-11, facecolor="tab:gray")
-# plt.hlines(8.6*10**-10, 1e-1, mx_extension, color="gray")
-# # plt.hlines(8.6*10**-10, 2e-2, mx_values, color="gray")
-
-# # Export plots as pdf files, names for TR values
-# dir_name = os.path.join("benchmarks_out", "lambda_benchmarks")
-# os.makedirs(dir_name, exist_ok=True)
-# full_path = os.path.join(dir_name, f"TR_{TR:.0e}.pdf")
-
-# plt.tight_layout()
-# # plt.savefig(full_path, format="pdf", bbox_inches="tight")
-
-# plt.show()
-
-# # END OF FILE

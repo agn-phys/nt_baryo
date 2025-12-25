@@ -1,7 +1,8 @@
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 
-from simplified_model import load_parameters, parameter_scan, plot_yield_comparison, components_plot
+from simplified_model import load_parameters, parameter_scan, plot_yield_comparison, components_plot, boltzmann
 import os
 from multiprocessing import Pool
 
@@ -22,16 +23,26 @@ chosen_benchmark = benchmarks_list[0]
 params = load_parameters(f"{chosen_benchmark}.json")
 local_params = params.copy()
 local_params.update({'tf': 10**15}) # Set final time to a large value to ensure convergence
-print("Used params:", local_params)
+# print("Used params:", local_params)
+
+test_params = params.copy()
+test_params.update({'tf': 10**15, 'TR': 8, 'BxB': 0.1})
+print("Testing boltzmann integration with params:", test_params)
+
+# output = boltzmann(**test_params, n_eval = 10**5)
+# with open(f"boltzmann_integration/TR{test_params['TR']:.1f}_BxB{test_params['BxB']:.1f}.txt", "w") as f:
+#     f.write(str(output))
+# print(np.any(np.isnan(output.y)))
+# print(np.any(np.isinf(output.y)))
 
 # Parameter range
 TR_vals = np.linspace(8, 30, num=1)
 BxB_vals = np.linspace(1e-1, 1, num=1)
 
-run_parameter_scan = True
-show_plots = True
+run_parameter_scan = False
+show_plots = False
 show_plots_close = False
-evolution_plots = False
+evolution_plots = True
 
 folder_out = "parameter_scans_small"
 filename_out = chosen_benchmark
