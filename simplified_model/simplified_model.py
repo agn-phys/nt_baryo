@@ -212,6 +212,9 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         xB branching ratio parameter
     TR : float
         Reheating temperature parameter
+        
+    n_eval : int, optional
+        Number of evaluation points for dense output (default is 500)   
     """
     
     def deriv(A, y):
@@ -320,9 +323,9 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         0                                       # DeltaBL
         )
     
-    # Integrate using logarithmic time variable x = ln(t).
-    # If deriv(A, y) returns dy/dA, then dy/dx = dy/dA * dA/dx = deriv(A,y) * A,
-    # with A = exp(x). This wrapper converts x->A and rescales the derivative.
+    # Integrate using logarithmic time variable x = ln(t): the ODE solver operates in log-time,
+    # and the wrapper rescales the derivatives so that dy/dx = A * dy/dA, with A = exp(x).
+    # This ensures the solver steps in log-time, while the physical equations are in terms of A.
     def deriv_log(x, y):
         A = np.exp(x)
         return deriv(A, y) * A
@@ -348,11 +351,12 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         return solve_ivp(**kwargs)
 
     attempts = [
+        # ('LSODA', None, None),
         ('Radau', None, None),
+        ('Radau', 1e-5, 1e-6),
         ('Radau', 1e-2, 1e-8),
         ('Radau', 1e-1, 1e-6),
-        ('Radau', 1e-3, 1e-8),
-        ('Radau', 1e-3, 1e-8),
+        ('BDF', None, None)
     ]
 
     orig_sol = None
@@ -502,12 +506,15 @@ def load_parameters(filename):
 ##############################################################################
 ##############################################################################
 
-def components_plot(params):
+def components_plot(params, soln=None):
     """
     Plot the evolution of the components of the Boltzmann equations
     """
     
-    soln = boltzmann(**params)
+    if soln is None:
+        soln = boltzmann(**params)
+    else: soln = soln    
+        
     tf = params['tf']
     
     # Components
@@ -669,9 +676,12 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
     
     tf = params['tf']
     
+    csv_filename = f"{folder_out}/yield_{filename_out}.csv"
+    # Create empty CSV with header
+    pd.DataFrame(columns=['TR', 'BxB', 'Y_final']).to_csv(csv_filename, index=False)
+    
     if not parallelize:
         # Original sequential implementation
-        results = []
         for TR in TR_vals:
             for BxB in BxB_vals:
                 local_params = params.copy()
@@ -681,10 +691,11 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
                 y_func = soln.sol
                 y_final = YBL(y_func, np.log10(tf))
 
-                results.append({'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)})
+                result = {'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)}
+                pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)
+                
     else:
         # Parallel implementation using ProcessPoolExecutor
-        results = []
         
         # Prepare all tasks
         tasks = []
@@ -705,14 +716,9 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
             
             for i, future in enumerate(as_completed(futures)):
                 result = future.result()
-                results.append(result)
+                pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)
                 if (i + 1) % max(1, len(tasks) // 10) == 0:
                     print(f"  Completed {i+1}/{len(tasks)} tasks")
-
-    # Save to CSV
-    csv_filename = f"{folder_out}/yield_{filename_out}.csv"
-    df = pd.DataFrame(results)
-    df.to_csv(csv_filename, index=False)
 
     return csv_filename
 
@@ -736,13 +742,37 @@ def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, o
     params = load_parameters(f"{filename_in}.json")
     yield_path = f"{folder_in}/yield_{filename_in}.csv"
     df = pd.read_csv(yield_path)
+    print(f"Loaded yield data from {yield_path}, {len(df)} points.")
+    print(df)
 
     if only_close:
         # Filter to only points within tolerance of observed yield
         mask = (df['Y_final'].apply(lambda y: abs(y - Y_observed) <= tolerance * Y_observed))
         df_plot = df[mask]
-        
-        plt.scatter(df_plot['TR'], df_plot['BxB'], c=yield_color, s=50, 
+        # Ensure the color argument matches number of points when a sequence is passed
+        c_arg = yield_color
+        n_pts = len(df_plot)
+        try:
+            # treat string scalars as single color
+            if isinstance(yield_color, str) or np.isscalar(yield_color):
+                c_arg = yield_color
+            else:
+                arr = np.asarray(yield_color)
+                if arr.ndim == 0:
+                    c_arg = arr.item()
+                else:
+                    if arr.size != n_pts:
+                        # repeat or truncate to match length
+                        if arr.size < n_pts:
+                            c_arg = np.resize(arr, n_pts)
+                        else:
+                            c_arg = arr[:n_pts]
+                    else:
+                        c_arg = arr
+        except Exception:
+            c_arg = yield_color
+
+        plt.scatter(df_plot['TR'], df_plot['BxB'], c=c_arg, s=50, 
                     label=fr"{params['mB']:.1e}, {params['mG']:.1e}, {params['md']:.1e}")
         plt.xlabel('TR')
         plt.ylabel('BxB')
@@ -751,16 +781,21 @@ def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, o
 
     else:
         # Plot all points, color-coded by proximity to observed yield
+        # Filter out NaN values
+        df_valid = df[df['Y_final'].notna()]
+        
         colors = []
-        for y in df['Y_final']:
+        for y in df_valid['Y_final']:
             if abs(y - Y_observed) <= tolerance * Y_observed:
                 colors.append('black')  # close to observed
             elif y < Y_observed:
                 colors.append('red')    # too low
             else:
                 colors.append('blue')   # too high
+        
+        plt.scatter(df_valid['TR'], df_valid['BxB'], c=colors, s=50)
 
-        plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
+        # plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
         plt.xlabel('TR')
         plt.ylabel('BxB')
         plt.title('Final Yield')
