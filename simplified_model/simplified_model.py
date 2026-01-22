@@ -30,7 +30,8 @@ a3R = np.array([0.682, 1.01, 0.165, 0.934, 0.869])
 
 def gR(t):
     """
-    Effective number of relativistic degrees of freedom as a function of log(T).
+    Effective number of relativistic degrees of freedom as a function of t.
+    Takes log(T) as input (not raw temperature).
     """
     
     return np.exp(a0R + sum(a1R[i]*(1+np.tanh((t-a2R[i])/a3R[i]))
@@ -59,13 +60,12 @@ def dgR(t):
     Derivative of gR with respect to log(T).
     Takes log(T) as input (same as gR), not raw temperature.
     """
-    return gR_derivative_func(t, a0R, *a1R, *a2R, *a3R)
-    
+    return gR_derivative_func(t, a0R, *a1R, *a2R, *a3R) 
+
 a0S = 1.36
 a1S = np.array([0.498, 0.327, 0.579, 0.140, 0.109])
 a2S = np.array([-8.74, -2.89, -1.79, -0.102, 3.82])
 a3S = np.array([0.693, 1.01, 0.155, 0.963, 0.907])
-
 
 def gS(t):
     
@@ -166,7 +166,7 @@ def NSMeq(y):
 
 def radeq(x, y):
     
-    if kn_cached(2,x) == 0 or np.isnan(kn_cached(2,x)):
+    if kn_cached(2,y) == 0 or np.isnan(kn_cached(2,y)) or np.isnan(kn_cached(2,x)):
        return (x/y)**2*kn_cached(2, 300)
     return (x/y)**2*kn_cached(2,x)/kn_cached(2,y)
 
@@ -619,7 +619,7 @@ def YBL(y_func, x):
 ##############################################################################
 
 # Observed B-L yield
-Y_observed = 8.6*10**-10
+Y_observed = 7.6*10**-11
 
 def _solve_single_point(args):
     """
@@ -646,6 +646,102 @@ def _solve_single_point(args):
     except Exception as e:
         warnings.warn(f"Error at TR={TR}, BxB={BxB}: {e}")
         return {'TR': TR, 'BxB': BxB, 'Y_final': np.nan}
+
+def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, folder_out, filename_out, parallelize=True):
+    """
+    Run parameter scan over x and y values, solving ODE for each combination.
+    
+    Parameters
+    ----------
+    x_vals : array-like
+        First parameter values to scan
+    y_vals : array-like
+        Second parameter values to scan
+    x_param : str
+        Name of the first parameter (e.g., 'TR', 'mB')
+    y_param : str
+        Name of the second parameter (e.g., 'BxB', 'm0')
+    params : dict
+        Physics parameters
+    folder_out : str
+        Output folder
+    filename : str
+        Output filename
+    parallelize : bool, default=False
+        If True, use ProcessPoolExecutor to solve multiple ODE systems simultaneously
+        on different CPU cores (~4× speedup with 4 cores). If False, use sequential
+        solving (original behavior).
+    
+    Returns
+    -------
+    str
+        Path to saved CSV file with columns: TR, BxB, Y_final
+    """
+    
+    tf = params['tf']
+    
+    if isinstance(x_param, str):
+        if x_param not in params:
+            raise ValueError(f"Parameter '{x_param}' not found in params dict.")
+        elif not isinstance(x_param, str):
+            raise ValueError("x_param must be a string representing a parameter name.")
+    if isinstance(y_param, str):
+        if y_param not in params:
+            raise ValueError(f"Parameter '{y_param}' not found in params dict.")
+        elif not isinstance(y_param, str):
+            raise ValueError("y_param must be a string representing a parameter name.")
+    
+    csv_filename = f"{folder_out}/yield_{filename_out}.csv"
+    # Create empty CSV with header
+    pd.DataFrame(columns=[x_param, y_param, 'Y_final']).to_csv(csv_filename, index=False)
+    
+    if not parallelize:
+        # Original sequential implementation
+        for x in x_vals:
+            for y in y_vals:
+                local_params = params.copy()
+                local_params.update({x_param: x, y_param: y})
+                # Dynamic parameter update: mG = 0.3 * mB if scanning mB
+                if x_param == 'mB':
+                    local_params.update({'mG': 0.3 * x})
+
+                soln = boltzmann(**local_params)
+                y_func = soln.sol
+                y_final = YBL(y_func, np.log10(tf))
+
+                result = {x_param: x, y_param: y, 'Y_final': float(y_final)}
+                pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)
+                
+    else:
+        # Parallel implementation using ProcessPoolExecutor
+        
+        # Prepare all tasks
+        tasks = []
+        for x in x_vals:
+            for y in y_vals:
+                local_params = params.copy()
+                local_params.update({x_param: x, y_param: y})
+                # Dynamic parameter update: mG = 0.3 * mB if scanning mB
+                if x_param == 'mB':
+                    local_params.update({'mG': 0.3 * x})
+                tasks.append((x, y, local_params, tf))
+        
+        # Execute in parallel with progress tracking
+        import multiprocessing
+        n_workers = min(4, multiprocessing.cpu_count())
+        
+        print(f"Running parameter scan in parallel with {n_workers} workers ({len(tasks)} task(s))...")
+        
+        with ProcessPoolExecutor(max_workers=n_workers) as executor:
+            futures = {executor.submit(_solve_single_point, task): task for task in tasks}
+            
+            for i, future in enumerate(as_completed(futures)):
+                result = future.result()
+                pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)
+                if (i + 1) % max(1, len(tasks) // 10) == 0:
+                    print(f"  Completed {i+1}/{len(tasks)} tasks")
+
+    return csv_filename
 
 def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallelize=False):
     """
@@ -723,7 +819,7 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
     return csv_filename
 
 
-def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, only_close=False):
+def plot_yield_comparison(folder_in, filename_in, tolerance=1e-3):
     """
     Plot yield comparison.
     
@@ -735,70 +831,70 @@ def plot_yield_comparison(folder_in, filename_in, yield_color, tolerance=1e-3, o
         CSV file with TR, BxB, Y_final columns (output of parameter_scan)
     tolerance : float
         Fractional tolerance around Y_observed (default 1e-3)
-    only_close : bool
-        If True, only plot points close to Y_observed (black); default False plots all.
+    # only_close : bool
+    #     If True, only plot points close to Y_observed (black); default False plots all.
     """
     
-    params = load_parameters(f"{filename_in}.json")
+    # params = load_parameters(f"{filename_in}.json")
     yield_path = f"{folder_in}/yield_{filename_in}.csv"
     df = pd.read_csv(yield_path)
     print(f"Loaded yield data from {yield_path}, {len(df)} points.")
     print(df)
 
-    if only_close:
-        # Filter to only points within tolerance of observed yield
-        mask = (df['Y_final'].apply(lambda y: abs(y - Y_observed) <= tolerance * Y_observed))
-        df_plot = df[mask]
-        # Ensure the color argument matches number of points when a sequence is passed
-        c_arg = yield_color
-        n_pts = len(df_plot)
-        try:
-            # treat string scalars as single color
-            if isinstance(yield_color, str) or np.isscalar(yield_color):
-                c_arg = yield_color
-            else:
-                arr = np.asarray(yield_color)
-                if arr.ndim == 0:
-                    c_arg = arr.item()
-                else:
-                    if arr.size != n_pts:
-                        # repeat or truncate to match length
-                        if arr.size < n_pts:
-                            c_arg = np.resize(arr, n_pts)
-                        else:
-                            c_arg = arr[:n_pts]
-                    else:
-                        c_arg = arr
-        except Exception:
-            c_arg = yield_color
+    # if only_close:
+    # # Filter to only points within tolerance of observed yield
+    # mask = (df['Y_final'].apply(lambda y: abs(y - Y_observed) <= tolerance * Y_observed))
+    # df_plot = df[mask]
+    # # Ensure the color argument matches number of points when a sequence is passed
+    # c_arg = yield_color
+    # n_pts = len(df_plot)
+    # try:
+    #     # treat string scalars as single color
+    #     if isinstance(yield_color, str) or np.isscalar(yield_color):
+    #         c_arg = yield_color
+    #     else:
+    #         arr = np.asarray(yield_color)
+    #         if arr.ndim == 0:
+    #             c_arg = arr.item()
+    #         else:
+    #             if arr.size != n_pts:
+    #                 # repeat or truncate to match length
+    #                 if arr.size < n_pts:
+    #                     c_arg = np.resize(arr, n_pts)
+    #                 else:
+    #                     c_arg = arr[:n_pts]
+    #             else:
+    #                 c_arg = arr
+    # except Exception:
+    #     c_arg = yield_color
 
-        plt.scatter(df_plot['TR'], df_plot['BxB'], c=c_arg, s=50, 
-                    label=fr"{params['mB']:.1e}, {params['mG']:.1e}, {params['md']:.1e}")
-        plt.xlabel('TR')
-        plt.ylabel('BxB')
-        plt.title(f'Final Yield (close to observed, ±{tolerance*100:.1f}%)')
-        plt.legend(title='mB, mG, md (GeV)')
+    # plt.scatter(df_plot['TR'], df_plot['BxB'], c=c_arg, s=50, 
+    #             label=fr"{params['mB']:.1e}, {params['mG']:.1e}, {params['md']:.1e}")
+    # plt.xlabel('TR')
+    # plt.ylabel('BxB')
+    # plt.title(f'Final Yield (close to observed, ±{tolerance*100:.1f}%)')
+    # plt.legend(title='mB, mG, md (GeV)')
 
-    else:
-        # Plot all points, color-coded by proximity to observed yield
-        # Filter out NaN values
-        df_valid = df[df['Y_final'].notna()]
-        
-        colors = []
-        for y in df_valid['Y_final']:
-            if abs(y - Y_observed) <= tolerance * Y_observed:
-                colors.append('black')  # close to observed
-            elif y < Y_observed:
-                colors.append('red')    # too low
-            else:
-                colors.append('blue')   # too high
-        
-        plt.scatter(df_valid['TR'], df_valid['BxB'], c=colors, s=50)
+    # # else:
+    # Plot all points, color-coded by proximity to observed yield
+    # Filter out NaN values
+    df_valid = df[df['Y_final'].notna()]
+    
+    colors = []
+    for y in df_valid['Y_final']:
+        if abs(y - Y_observed) <= tolerance * Y_observed:
+            colors.append('black')  # close to observed
+        elif y < Y_observed:
+            colors.append('red')    # too low
+        else:
+            colors.append('blue')   # too high
+    
+    plt.scatter(df_valid['TR'], df_valid['BxB'], c=colors, s=50)
 
-        # plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
-        plt.xlabel('TR')
-        plt.ylabel('BxB')
-        plt.title('Final Yield')
+    # plt.scatter(df['TR'], df['BxB'], c=colors, s=50)
+    plt.xlabel('TR')
+    plt.ylabel('BxB')
+    plt.title('Final Yield')
 
 
 
