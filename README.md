@@ -13,13 +13,6 @@ Purpose
 Contents
 - `simplified_model.py` — Core physics code: ODE RHS (`deriv`), `boltzmann()` solver wrapper, `parameter_scan()` (sequential or parallel), plotting helpers and utility functions.
 - `parameter_scans_simplified_model.py` — Script to run a parameter scan, given an input benchmark (choice of parameters, in benchmark_in subfolder) and (optionally) plot results.
-- `PARALLEL_SCAN_GUIDE.md` — Guide describing how parallel scans work (created earlier).
-
-Quick highlights of recent improvements
-- Bessel function caching (`functools.lru_cache`) to avoid repeated `kn` evaluations.
-- Non-disruptive `parallelize` option in `parameter_scan()` so you can opt into parallel runs.
-- Fixed `dgR()` input mismatch and removed a source of `RuntimeWarning: invalid value encountered in log`.
-- Introduced inflaton decay check
 
 Requirements
 - Python 3.10+ recommended
@@ -43,6 +36,16 @@ Notes & tips
 - Use `parallelize=False` when debugging; parallel mode spawns processes and can make tracebacks less direct.
 - `parameter_scan(..., parallelize=True)` uses up to 4 workers by default (bounded by CPU count).
 - For large scans, parallel mode will usually give near-linear speedup until you saturate CPU or I/O.
+
+### boltzmann()
+The function boltzmann() does the following
+- Defines a system of 5 differential coupled Boltzmann equations, tracking the evolution of the inflaton energy density (phi), the radiation bath termperature (T), the comoving abundances of the auxiliary fields (xB and xG) and the B-L abundance (DeltaBL).
+- Evolves the equations in logarithmic time x = ln(A), where A is the scale factor
+- Uses a stiff implicit solver (Radau) with multiple fallbacks
+- If that still fails, it chunks the time domain and stitches solutions together
+- Converts everything back to physical time for the caller
+- Issues a physics-level warning if the inflaton has not decayed
+
 
 ## Non thermal baryogenesis + dark matter
 
