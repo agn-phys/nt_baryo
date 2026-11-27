@@ -1,150 +1,91 @@
-# Parallel Parameter Scan Implementation
+# Parallel parameter scans
 
-## What is Parallel Execution?
+`parameter_scan()` and `parameter_scan_generalized()` can run each ODE solve in a separate process. Sequential mode remains available for debugging and for parameter pairs that the parallel worker does not currently support.
 
-Parallel execution means solving multiple ODE systems simultaneously on different CPU cores, instead of solving them one-by-one sequentially.
+## How it works
 
-### Sequential (Original):
-```
-Core 1: TR=1, BxB=0.1 → solve (20s) → TR=1, BxB=0.2 → solve (20s) → ... → TR=10, BxB=1 → solve (20s)
-Total time: 100 solves × 20s = 2000s ≈ 33 minutes
-```
+- Each grid point is packaged as `(x, y, local_params, tf)`.
+- `ProcessPoolExecutor` submits the tasks to worker processes.
+- The worker function is `_solve_single_point()`, defined at module level so it can be pickled.
+- The worker calls `boltzmann()` and returns `{"TR": x, "BxB": y, "Y_final": ...}`.
+- Failed solves return `Y_final = NaN` and do not stop the scan.
+- Results are appended to the CSV as tasks complete, so row order is not deterministic.
 
-### Parallel (New):
-```
-Core 1: TR=1, BxB=0.1 → solve (20s)     ┐
-Core 2: TR=1, BxB=0.2 → solve (20s)     ├─ All happen simultaneously!
-Core 3: TR=1, BxB=0.3 → solve (20s)     │
-Core 4: TR=1, BxB=0.4 → solve (20s)     ┘
-        (next batch of 4)
-Total time: ~2000s / 4 ≈ 500s ≈ 8-9 minutes
-Speedup: ~4x
-```
-
-## Implementation Details
-
-### What Was Added
-
-1. **Module-level worker function** (`_solve_single_point`):
-   - Takes a single (TR, BxB) pair and solves the ODE
-   - Must be at module level (not nested) to be picklable by ProcessPoolExecutor
-   - Handles errors gracefully (returns NaN if solve fails)
-
-2. **Parallel mode in `parameter_scan()`**:
-   - New parameter: `parallelize=False` (default: sequential, safe behavior)
-   - When `parallelize=True`: Uses `ProcessPoolExecutor` with 4 workers
-   - Automatically detects CPU count and uses up to 4 cores
-   - Shows progress as tasks complete
-
-3. **Updated contour_plot script**:
-   - New variable: `use_parallel = False` (easily toggle)
-   - Prints mode information to console
-
-### How It Works
-
-1. All ODE problems are queued to the ProcessPoolExecutor
-2. Available cores grab tasks and solve them independently
-3. Results are collected and merged as they complete
-4. Final DataFrame is saved to CSV (same format as sequential)
+Worker count
+- The implementation uses `min(4, multiprocessing.cpu_count())` workers.
+- Each worker has its own Python process, memory space and Bessel cache.
 
 ## Usage
 
-### Default Behavior (Sequential - Safe)
-```python
-from simplified_model import parameter_scan, load_parameters
-
-params = load_parameters('benchmark_giorgio.json')
-TR_vals = [10, 20, 30]
-BxB_vals = [0.5, 0.6, 0.7]
-
-# Sequential (original behavior)
-parameter_scan(TR_vals, BxB_vals, params, 'output', parallelize=False)
-```
-
-### Parallel Mode (Faster)
-```python
-# Parallel (~4x speedup with 4 cores)
-parameter_scan(TR_vals, BxB_vals, params, 'output', parallelize=True)
-```
-
-### In contour_plot_simplified_model.py
-```python
-use_parallel = False  # Change to True for parallel execution
-parameter_scan(TR_vals, BxB_vals, params, chosen_benchmark, parallelize=use_parallel)
-```
-
-## Performance Results
-
-### Test: 2 ODE solves
-- **Sequential**: 33.7s (2 × ~17s each)
-- **Parallel**: 23.4s (both cores active, minimal overhead)
-- **Speedup**: 1.44x
-
-### Estimated Performance: 100 ODE solves (10×10 grid)
-- Single solve time: ~20s (with Bessel caching)
-- **Sequential**: 2000s ≈ 33 minutes
-- **Parallel (4 cores)**: ~500s ≈ 8-9 minutes
-- **Expected speedup**: ~4x
-
-## When to Use Each Mode
-
-### Use Sequential (`parallelize=False`) when:
-- Debugging code (easier to see error messages)
-- Running on a machine with limited CPU cores
-- You want deterministic, single-threaded behavior
-- Testing new features
-
-### Use Parallel (`parallelize=True`) when:
-- Running production parameter scans
-- You have 4+ CPU cores available
-- You want to save ~25 minutes on large grids
-- Results are stable and you're confident in the code
-
-## Limitations & Notes
-
-1. **No overhead for small grids**: ProcessPool startup/teardown overhead (~1-2s) is negligible for large scans but noticeable for <5 solves
-2. **Order of results varies**: Results are collected as tasks complete, not in original order (but CSV contains all data regardless)
-3. **Progress tracking**: Console shows completion percentage for transparency
-4. **Error handling**: Individual solve failures return `Y_final=NaN` (doesn't crash entire scan)
-5. **Reproducibility**: Sequential mode is slightly more deterministic than parallel mode (can affect floating-point roundoff)
-
-## Technical Implementation
-
-The parallel implementation uses Python's `concurrent.futures.ProcessPoolExecutor`:
-- Spawns separate worker processes (not threads, to bypass GIL)
-- Each process gets its own Python interpreter and memory space
-- Requires all objects to be picklable (hence module-level worker function)
-- Automatically manages task distribution and result collection
-
-## Example: Comparing Both Modes
+### `TR` × `BxB`
 
 ```python
-import time
+import os
 import numpy as np
-from simplified_model import load_parameters, parameter_scan
+import simplified_model as sm
 
-params = load_parameters('benchmark_giorgio.json')
-TR_vals = np.linspace(10, 30, num=5)
-BxB_vals = np.linspace(0.5, 1.0, num=4)
+params = sm.load_parameters("benchmark_obs_yield_mB1000_mG500_m010000.json")
+os.makedirs("parameter_scans", exist_ok=True)
 
-# Sequential
-start = time.time()
-parameter_scan(TR_vals, BxB_vals, params, 'result_seq', parallelize=False)
-seq_time = time.time() - start
-
-# Parallel
-start = time.time()
-parameter_scan(TR_vals, BxB_vals, params, 'result_par', parallelize=True)
-par_time = time.time() - start
-
-print(f"Sequential: {seq_time:.1f}s")
-print(f"Parallel:   {par_time:.1f}s")
-print(f"Speedup:    {seq_time/par_time:.2f}x")
+sm.parameter_scan(
+    np.array([1.0, 10.0, 20.0]),
+    np.array([0.1, 0.5, 1.0]),
+    params,
+    "parameter_scans",
+    "tr_bxb_example",
+    parallelize=True,
+)
 ```
 
-## Future Improvements
+Output: `parameter_scans/yield_tr_bxb_example.csv`.
 
-1. **Adaptive worker count**: Automatically scale from 1-8 workers based on grid size
-2. **Caching between solves**: Share expensive precomputed values across workers
-3. **Progress bar**: More detailed progress indication (tqdm integration)
-4. **Result streaming**: Write results to disk as they complete (avoid memory buildup on huge grids)
+### General parameter pair
+
+```python
+sm.parameter_scan_generalized(
+    np.array([1e3, 3e3, 1e4]),
+    np.array([1e3, 1e4]),
+    "mB",
+    "md",
+    params,
+    "parameter_scans_mBmd",
+    "mB_md_example",
+    parallelize=False,
+)
+```
+
+`parameter_scan_generalized()` defaults to `parallelize=True`, but the parallel worker always returns `TR`/`BxB` column names. Use `parallelize=False` for parameter pairs other than `TR` × `BxB`, or adapt `_solve_single_point()` first.
+
+## Current limitations
+
+- `stop_at_inflaton_decay` and `stop_at_XG_decay` are only forwarded to `boltzmann()` in sequential mode.
+- The parallel worker returns `TR`/`BxB` keys regardless of the requested parameter names.
+- The output folder must already exist.
+- Process-pool startup and teardown add a small fixed cost, which is noticeable for very small grids.
+- Floating-point results can differ slightly between sequential and parallel runs because task scheduling changes the order of independent solves.
+
+## When to use each mode
+
+Use `parallelize=False` when:
+- debugging the solver or a scan driver;
+- running a scan over parameter names other than `TR`/`BxB`;
+- running a very small grid where process startup dominates;
+- deterministic row ordering is useful.
+
+Use `parallelize=True` when:
+- running a production `TR` × `BxB` scan;
+- multiple CPU cores are available;
+- individual solves take long enough to dominate process startup.
+
+## Validation scripts
+
+The `solver_validation_tests/` folder contains historical scripts for timing and comparing sequential and parallel runs:
+
+- `benchmark_single_solve.py`
+- `benchmark_radau_timing.py`
+- `benchmark_solver_comparison.py`
+- `benchmark_solver_methods.py`
+- `test_parallel_scan.py`
+- `test_parallel_quick.py`
+
+Some of the parallel test scripts still call the older `parameter_scan` signature without `folder_out` and `filename_out`. Update those calls before running them against the current API.

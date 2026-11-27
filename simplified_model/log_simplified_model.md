@@ -1,10 +1,15 @@
-22/10/26
-- Generalized parameter scan function to scan over any couple of allowed parameters
-- Hard-coded: if one of the parameters used for the scan is mB, then mG gets dynamically updated to 0.3*mB
+# simplified_model change log
 
-Quick highlights of older improvements
-- Fixed plotting function: a nan is not plotted
-- Introduced completion checks for the Boltzmann equations: if integration fails, the output is nan
-- Bessel function caching (`functools.lru_cache`) to avoid repeated `kn` evaluations.
-- Non-disruptive `parallelize` option in `parameter_scan()` so you can opt out of parallel runs.
-- Introduced inflaton decay check
+## 27/11/26
+- Documentation pass: README, `API_DOC.md`, `QUICKSTART.md` and `PARALLEL_SCAN_GUIDE.md` updated to match the current code, file layout, function signatures, output paths and known limitations.
+
+## 22/10/26
+- Generalized parameter scan function to scan over any couple of allowed parameters.
+- Hard-coded update: when `mB` is the first scan parameter (`x_param`), `mG` is set dynamically to `0.3 * mB`.
+
+## Earlier changes
+- Fixed the plotting function so `NaN` values are not plotted.
+- Introduced completion checks for the Boltzmann equations: if integration fails, the output is `NaN`.
+- Added Bessel function caching (`functools.lru_cache`) to avoid repeated `kn` evaluations.
+- Added a non-disruptive `parallelize` option to `parameter_scan()` so parallel runs are optional.
+- Added the inflaton decay check.
