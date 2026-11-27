@@ -28,13 +28,13 @@ a1R = np.array([0.572, 0.330, 0.579, 0.138, 0.108])
 a2R = np.array([-8.77, -2.95, -1.80, -0.162, 3.76])
 a3R = np.array([0.682, 1.01, 0.165, 0.934, 0.869])
 
-def gR(t):
+def gR(logT):
     """
     Effective number of relativistic degrees of freedom as a function of t.
     Takes log(T) as input (not raw temperature).
     """
     
-    return np.exp(a0R + sum(a1R[i]*(1+np.tanh((t-a2R[i])/a3R[i]))
+    return np.exp(a0R + sum(a1R[i]*(1+np.tanh((logT-a2R[i])/a3R[i]))
                             for i in range(5)))
     
 # Define symbols
@@ -45,7 +45,8 @@ a2RSym = sym.symbols('a2RSym:5')
 a3RSym = sym.symbols('a3RSym:5')
 
 # Define symbolic expression for gR(t)
-gRSym = sym.exp(a0RSym+sum(a1RSym[i]*(1+sym.tanh((tSym-a2RSym[i])/a3RSym[i])) for i in range(5)))
+# gRSym = sym.exp(a0RSym+sum(a1RSym[i]*(1+sym.tanh((tSym-a2RSym[i])/a3RSym[i])) for i in range(5)))
+gRSym = sym.exp(a0RSym+sum(a1RSym[i]*(1+sym.tanh((sym.log(tSym)-a2RSym[i])/a3RSym[i])) for i in range(5)))
 
 # Compute derivative w.r.t tSym
 dgRSym = sym.diff(gRSym, tSym)
@@ -56,20 +57,25 @@ gR_derivative_func = sym.lambdify(params, dgRSym, 'numpy')
 
 # Define a function equivalent to gR'(t)
 def dgR(t):
+    # """
+    # Derivative of gR with respect to log(T).
+    # Takes log(T) as input (same as gR), not raw temperature.
+    # """
     """
-    Derivative of gR with respect to log(T).
-    Takes log(T) as input (same as gR), not raw temperature.
+    Derivative of gR wrt T dgR
+    Takes T as input (not Log(T)), for coherence with Mathematica
     """
-    return gR_derivative_func(t, a0R, *a1R, *a2R, *a3R) 
+    
+    return gR_derivative_func(t, a0R, *a1R, *a2R, *a3R)
 
 a0S = 1.36
 a1S = np.array([0.498, 0.327, 0.579, 0.140, 0.109])
 a2S = np.array([-8.74, -2.89, -1.79, -0.102, 3.82])
 a3S = np.array([0.693, 1.01, 0.155, 0.963, 0.907])
 
-def gS(t):
+def gS(logT):
     
-    return np.exp(a0S + sum(a1S[i]*(1+np.tanh((t-a2S[i])/a3S[i]))
+    return np.exp(a0S + sum(a1S[i]*(1+np.tanh((logT-a2S[i])/a3S[i]))
                             for i in range(5)))
 
 # Thermal averages
@@ -194,7 +200,9 @@ def Lambda(T):
     return T
 
 
-def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
+def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500, 
+              stop_at_inflaton_decay=False, 
+              stop_at_XG_decay=False):
     """
     Solve the baryo/leptogenesis Boltzmann equations.
     
@@ -224,10 +232,12 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         
         # Precompute frequently-used expressions to avoid redundant work
         T_Tscal = T * Tscal
+        if T_Tscal <= 0 :
+            T_Tscal = 1e-20 # Ensure positive values in log
         logT = np.log(T_Tscal)
         gR_log = gR(logT)
         gS_log = gS(logT)
-        dgR_val = dgR(logT)  
+        dgR_val = dgR(T_Tscal)  
 
         ai_TT = aI(TT)
         A_aiT_cubed = (A * ai_TT) ** 3
@@ -287,7 +297,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
             +Lambda(TT) * sqrt_A_aiT_cubed * BxG * GammaPhi(TR) * phi * Mpl / mPhi
         ) / Hcal
 
-        denom_Tdot = 1 + (T * Tscal * dgR_val / (4 * gR_log))
+        denom_Tdot = 1 + T_Tscal * dgR_val / (4 * gR_log)
         Tdot = 1 / denom_Tdot * (
             -T / A * gS_log / gR_log
             + (gS_log * GammaPhi(TR) * Lambda(TT) * sqrt_A_inv5_aiT_inv3 * phi * Mpl
@@ -307,11 +317,24 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         # scale is chosen relative to initial phi0 to be very sharp but smooth
         phi_scale = max(1e-12, 1e-6 * (phi0 if 'phi0' in locals() else 1.0))
         phi_factor = 0.5 * (1.0 + np.tanh(phi / phi_scale))
-        system = system * phi_factor
-    
+        phidot_cutoff = phidot * phi_factor
+
+        if phidot_cutoff == phidot * 0.5:
+            # xB and xG cutoffs: only apply after t_half
+            xB_scale = 1e-12
+            xG_scale = 1e-12
+            xB_factor = 0.5 * (1.0 + np.tanh(xB / xB_scale))
+            xG_factor = 0.5 * (1.0 + np.tanh(xG / xG_scale))
+            xBdot_cutoff = xBdot * xB_factor
+            xGdot_cutoff = xGdot * xG_factor
+        else:
+            xBdot_cutoff = xBdot
+            xGdot_cutoff = xGdot
+            
+        system = np.array([phidot_cutoff, xBdot_cutoff, xGdot_cutoff, Tdot, DeltaBLdot])
         return system
     
-
+    
     # Initial conditions
     t0 = 1
     phi0 = mPhi**2*Mpl*aI(TT)**3/(2*Lambda(TT))
@@ -323,6 +346,13 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
         0                                       # DeltaBL
         )
     
+    # Simple solve in linear time variable t
+    # This is useful to check against log-time solver 
+    # and to diagnose issues with the log-time approach
+    # but it offers a less robust integration
+    # sol = solve_ivp(deriv, (t0, tf), y0, method='Radau', dense_output=True)
+    
+    # LOGARITHMIC TIME INTEGRATION 
     # Integrate using logarithmic time variable x = ln(t): the ODE solver operates in log-time,
     # and the wrapper rescales the derivatives so that dy/dx = A * dy/dA, with A = exp(x).
     # This ensures the solver steps in log-time, while the physical equations are in terms of A.
@@ -332,17 +362,50 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
 
     x0 = np.log(t0)
     xf = np.log(tf)
+    
+    # Event handler to stop at inflaton decay ---
+    if stop_at_inflaton_decay:
+        
+        def inflaton_decay_event(x, y):
+            """Stop integration when phi < 1% of initial value"""
+            return y[0] 
+        
+        # Mark as terminal so integration stops
+        inflaton_decay_event.terminal = True
+        inflaton_decay_event.direction = -1  # trigger on decreasing crossing
+        
+        events = [inflaton_decay_event]
+    else:
+        events = None
+    
+    # Event handler to stop at XG decay decay ---
+    if stop_at_XG_decay:
+        
+        def XG_decay_event(x, y):
+            """Stop integration when phi < 1% of initial value"""
+            return y[0] 
+        
+        # Mark as terminal so integration stops
+        XG_decay_event.terminal = True
+        XG_decay_event.direction = -1  # trigger on decreasing crossing
+        
+        events = [XG_decay_event]
+    else:
+        events = None
 
     # prepare log-spaced evaluation points in x (ln t) if requested
     t_eval_x = None
     if n_eval and int(n_eval) > 0:
         t_eval_x = np.linspace(x0, xf, int(n_eval))
 
+    # SEQUENCE OF SOLVER ATTEMPTS WITH INCREASING ROBUSTNESS
     # Try a sequence of solver attempts with increasing robustness
-    def try_solve(method='Radau', rtol=None, atol=None, t_eval_x=None):
+    def try_solve(method='Radau', rtol=None, atol=None, t_eval_x=None, events=events):
         kwargs = dict(fun=deriv_log, t_span=(x0, xf), y0=y0, method=method)
         if t_eval_x is not None:
             kwargs['t_eval'] = t_eval_x
+        if events is not None:
+            kwargs['events'] = events
         if rtol is not None:
             kwargs['rtol'] = rtol
         if atol is not None:
@@ -363,8 +426,10 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
     last_exc = None
     for method, rtol_try, atol_try in attempts:
         try:
-            orig_sol = try_solve(method=method, rtol=rtol_try, atol=atol_try, t_eval_x=t_eval_x)
+            orig_sol = try_solve(method=method, rtol=rtol_try, atol=atol_try,
+                                 t_eval_x=t_eval_x)
             if orig_sol.success:
+                print(f"Solver {method} succeeded with rtol={rtol_try} and atol={atol_try}.")
                 break
             else:
                 last_exc = RuntimeError(f"Solver {method} failed: {orig_sol.message}")
@@ -452,6 +517,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
                 from scipy.interpolate import interp1d
                 f = interp1d(t_cat, y_cat, kind='linear', axis=1, bounds_error=False, fill_value=np.nan)
                 return f(T)
+            print(f"Chunked integration with {method} succeeded with rtol={rtol_try} and atol={atol_try}.")
             orig_sol.sol = dense_call
         else:
             # if all fallback failed, raise last exception
@@ -460,6 +526,7 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
     # Map solver outputs back to physical time t = exp(x) so callers remain compatible.
     # If orig_sol.t already in physical time (chunked flow) don't exp again
     if np.all(orig_sol.t > 0) and np.max(orig_sol.t) > 1e-12 and np.min(orig_sol.t) > 0:
+        print("Output times appear to be in physical time; skipping exp transformation.")
         # Heuristic: if times look like physical times (not in log-space), assume chunked path
         # Otherwise, convert from log-space
         if np.mean(orig_sol.t) < 1000 and np.mean(np.log(orig_sol.t)) > 0:
@@ -478,20 +545,25 @@ def boltzmann(tf, lpB, lpG, mG, mB, md, BxB, TR, n_eval=500):
     else:
         orig_sol.t = np.exp(orig_sol.t)
 
-    _orig_dense = orig_sol.sol
-    orig_sol.sol = lambda T, _d=_orig_dense: _d(np.log(T))
+    # _orig_dense = orig_sol.sol
+    # orig_sol.sol = lambda T, _d=_orig_dense: _d(np.log(T))
 
     sol = orig_sol
     
-    # --- Check phi decay at final time ---
+    # --- INFLATON DECAY CHECK ---
+    # Check phi decay at final time
     phi_final = sol.y[0, -1]
     decay_ratio = phi_final / phi0
 
-    if decay_ratio > 1e-2: # TODO: parameterize warning threshold
+     # TODO: parameterize warning threshold
+     
+    if decay_ratio > 1e-2:
         warnings.warn(
             f"Inflaton has not fully decayed by t = {tf:.2e} (TR={TR:.1e}, BxB={BxB:.1e}).",
             RuntimeWarning,
         )
+    elif stop_at_inflaton_decay and decay_ratio <= 1e-2:
+        print(f"Integration stopped early: inflaton decayed to {decay_ratio*100:.2f}% at t={sol.t[-1]:.2e}.")
     
     return sol
 
@@ -524,12 +596,12 @@ def components_plot(params, soln=None):
     plt.loglog(soln.t, soln.y[3], label='T')
     plt.loglog(soln.t, np.abs(soln.y[4]), label='DeltaBL')
     
-    plt.title(fr"$m_B=${params['mB']:.2e}, $m_G=${params['mG']:.2e}," 
-              fr"$m_0=${params['md']}, $T_R$={params['TR']}  (GeV), $BxB$={params['BxB']}")
+    plt.title(fr"[$m_B=${params['mB']:.2e}, $m_G=${params['mG']:.2e}," 
+              fr"$m_0=${params['md']}, $T_R$={params['TR']}] (GeV), $BxB$={params['BxB']}")
     
     plt.legend()
-    plt.ylim(1e-5,1e30)
-    plt.xlim(1, tf)
+    # plt.ylim(,1e30)
+    # plt.xlim(1, tf)
 
 def equilibrium_abundances_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     """
@@ -596,11 +668,39 @@ def contributions_plot(tf, lpB, lpG, mG, mB, md, BxB, TR):
     plt.show() 
 
 
-def YBL(y_func, x):
-    # Compute B-L yield safely: guard against non-finite or non-positive
-    # temperatures which would make np.log(...) invalid and raise
-    # RuntimeWarning: invalid value encountered in log.
-    y = y_func(10 ** x)
+def YBL_final(boltzmann_soln):
+    
+    Y = boltzmann_soln.y[4,-1]
+    T = boltzmann_soln.y[3,-1]
+    t = boltzmann_soln.t[-1]
+    
+    denom = (
+        (1 / 45) * t **3 * aI(TT) ** 3 * 2 * np.pi ** 2
+        * gS(np.log(T*Tscal)) * (T*Tscal) ** 3
+    )
+
+    return np.abs(Y / denom)
+
+def YBL(y_func, t):
+    """
+    Compute B-L yield at physical time t.
+    
+    Parameters
+    ----------
+    y_func : callable
+        Dense output function from boltzmann solver (expects log-time input)
+    t : float
+        Physical time at which to evaluate
+    
+    Returns
+    -------
+    float
+        B-L yield at time t
+    """
+    # Convert physical time to log-time for the solver
+    x = np.log(t)
+    y = y_func(x) 
+    
     # y[3] is the dimensionless/comoving temperature; scale to physical T
     Tval = y[3] * Tscal
 
@@ -608,11 +708,77 @@ def YBL(y_func, x):
         return np.nan
 
     denom = (
-        (1 / 45) * (10 ** x) ** 3 * aI(TT) ** 3 * 2 * np.pi ** 2
+        (1 / 45) * t ** 3 * aI(TT) ** 3 * 2 * np.pi ** 2
         * gS(np.log(Tval)) * (Tval) ** 3
     )
 
     return np.abs(y[4] / denom)
+
+def XB_yield(y_func, t):
+    """
+    Compute B-L yield at physical time t.
+    
+    Parameters
+    ----------
+    y_func : callable
+        Dense output function from boltzmann solver (expects log-time input)
+    t : float
+        Physical time at which to evaluate
+    
+    Returns
+    -------
+    float
+        B-L yield at time t
+    """
+    # Convert physical time to log-time for the solver
+    x = np.log(t)
+    y = y_func(x) 
+    
+    # y[3] is the dimensionless/comoving temperature; scale to physical T
+    Tval = y[3] * Tscal
+
+    if not np.isfinite(Tval) or Tval <= 0:
+        return np.nan
+
+    denom = (
+        (1 / 45) * t ** 3 * aI(TT) ** 3 * 2 * np.pi ** 2
+        * gS(np.log(Tval)) * (Tval) ** 3
+    )
+
+    return np.abs(y[1] / denom)
+
+def XG_yield(y_func, t):
+    """
+    Compute B-L yield at physical time t.
+    
+    Parameters
+    ----------
+    y_func : callable
+        Dense output function from boltzmann solver (expects log-time input)
+    t : float
+        Physical time at which to evaluate
+    
+    Returns
+    -------
+    float
+        B-L yield at time t
+    """
+    # Convert physical time to log-time for the solver
+    x = np.log(t)
+    y = y_func(x) 
+    
+    # y[3] is the dimensionless/comoving temperature; scale to physical T
+    Tval = y[3] * Tscal
+
+    if not np.isfinite(Tval) or Tval <= 0:
+        return np.nan
+
+    denom = (
+        (1 / 45) * t ** 3 * aI(TT) ** 3 * 2 * np.pi ** 2
+        * gS(np.log(Tval)) * (Tval) ** 3
+    )
+
+    return np.abs(y[2] / denom)
 
 # Functions for contour plot
 ##############################################################################
@@ -640,14 +806,15 @@ def _solve_single_point(args):
     TR, BxB, local_params, tf = args
     try:
         soln = boltzmann(**local_params)
-        y_func = soln.sol
-        y_final = YBL(y_func, np.log10(tf))
+        y_final = YBL_final(soln)
         return {'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)}
     except Exception as e:
         warnings.warn(f"Error at TR={TR}, BxB={BxB}: {e}")
         return {'TR': TR, 'BxB': BxB, 'Y_final': np.nan}
 
-def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, folder_out, filename_out, parallelize=True):
+def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, 
+                               folder_out, filename_out, parallelize=True,
+                               stop_at_inflaton_decay=False, stop_at_XG_decay=False):
     """
     Run parameter scan over x and y values, solving ODE for each combination.
     
@@ -669,7 +836,7 @@ def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, folder_
         Output filename
     parallelize : bool, default=False
         If True, use ProcessPoolExecutor to solve multiple ODE systems simultaneously
-        on different CPU cores (~4× speedup with 4 cores). If False, use sequential
+        on different CPU cores (~4x speedup with 4 cores). If False, use sequential
         solving (original behavior).
     
     Returns
@@ -705,9 +872,8 @@ def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, folder_
                 if x_param == 'mB':
                     local_params.update({'mG': 0.3 * x})
 
-                soln = boltzmann(**local_params)
-                y_func = soln.sol
-                y_final = YBL(y_func, np.log10(tf))
+                soln = boltzmann(**local_params, stop_at_inflaton_decay=stop_at_inflaton_decay, stop_at_XG_decay=stop_at_XG_decay)
+                y_final = YBL_final(soln)
 
                 result = {x_param: x, y_param: y, 'Y_final': float(y_final)}
                 pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)
@@ -743,7 +909,8 @@ def parameter_scan_generalized(x_vals, y_vals, x_param, y_param, params, folder_
 
     return csv_filename
 
-def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallelize=False):
+def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, 
+                   parallelize=False, stop_at_inflaton_decay=False, stop_at_XG_decay=False):
     """
     Run parameter scan over TR and BxB values, solving ODE for each combination.
     
@@ -783,9 +950,8 @@ def parameter_scan(TR_vals, BxB_vals, params, folder_out, filename_out, parallel
                 local_params = params.copy()
                 local_params.update({'TR': TR, 'BxB': BxB})
 
-                soln = boltzmann(**local_params)
-                y_func = soln.sol
-                y_final = YBL(y_func, np.log10(tf))
+                soln = boltzmann(**local_params, stop_at_inflaton_decay=stop_at_inflaton_decay, stop_at_XG_decay=stop_at_XG_decay)
+                y_final = YBL_final(soln)
 
                 result = {'TR': TR, 'BxB': BxB, 'Y_final': float(y_final)}
                 pd.DataFrame([result]).to_csv(csv_filename, mode='a', header=False, index=False)

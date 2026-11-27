@@ -28,7 +28,7 @@ print("Used params:", local_params)
 
 # Parameter range
 # Set num to higher values for finer scans
-mB_vals = [1e3, 3e3, 3e4]#np.linspace(1000, 1001, num=2)
+mB_vals = [1e3, 3e3, 3e4] #np.linspace(1000, 1001, num=2)
 md_vals = [1e3, 1e4, 1e5] #np.linspace(10000, 10001, num=2)
 
 run_parameter_scan = True
@@ -44,6 +44,6 @@ if run_parameter_scan:
 if show_plots:
     plt.figure(figsize=(8, 6))
     tolerance = 1
-    sm.plot_yield_comparison(folder_out, filename_out, 'red', tolerance=tolerance, only_close=False)
+    sm.plot_yield_comparison(folder_out, filename_out, tolerance=tolerance)
 
     plt.show()    

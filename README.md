@@ -26,8 +26,8 @@ pip install -r requirements.txt
 ```
 
 Quickstart
-1. Edit benchmarks in `benchmarks_in/*.json` if needed. Some example benchmarks are already included in the folder and in parameter_scans_simplified_model.py for ease of use
-2. In parameter_scans_simplified_model.py, 
+1. Edit benchmarks in `benchmarks_in/*.json` if needed. Some example benchmarks are already included in the folder and in TR_BxB_scans.py for ease of use
+2. In TR_BxB_scans.py, 
 - Choose benchmark
 - Choose parameter scan range (default: TR_vals = np.linspace(1, 30, num=10), BxB_vals = np.linspace(1e-1, 1, num=10))
 - Activate desired process
